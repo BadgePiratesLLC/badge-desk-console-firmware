@@ -79,6 +79,25 @@ session — **does not close Nexus b6e31c9b**, and per that ticket, this
 build must not be tagged/published until the actual panic is found and
 fixed, not just made loggable.
 
+### Added, second pass — tag what was running when it panicked
+`buildSettings()` itself is ruled out above, but it isn't the only thing
+running: `FeedClient::fetchWeather/fetchStock/fetchSport` (TLS + a
+self-sizing ArduinoJson `JsonDocument`, on intervals as tight as 60s) and
+`HomeAssistantClient::fetchEntityState/callService` all run on
+`ActionWorker`'s own FreeRTOS task — a different task than the UI task
+that opens Settings, but the same shared heap. A panic resets the whole
+SoC regardless of which task triggered it, so a transient heap spike from
+one of these overlapping with a Settings open on the other task/core is a
+live hypothesis this session's sim (UI-only, no network stack) can't
+distinguish from "Settings itself is fine, something else emptied the
+tank right before Kevin tapped Settings." `ResetLog::ActionScope`
+(RAII, one line per call site) tags a short string in the same RTC slot
+`noteAlive()` already uses; `recordIfAbnormalBoot()` now includes it in
+the synthesized panic entry. `OTA::getAvailableVersion()`'s own periodic
+manifest check (6h interval, far less likely given it) got the same tag
+for completeness. **Still not a fix** — this only makes the *next* panic
+tell us whether a feed/HA/OTA fetch was in flight when it happened.
+
 ## [2.5.0] — 2026-12-01
 
 This repo is a split of `BadgePiratesLLC/QACode_27` (private monorepo) into

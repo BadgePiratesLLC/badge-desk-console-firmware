@@ -60,4 +60,29 @@ void noteAlive();
 // ever been power-cycled).
 String historyText();
 
+// Nexus b6e31c9b follow-up (12:49 CT investigation): noteAlive() above
+// snapshots heap/uptime from the UI task's loop(), but the periodic
+// TLS+JSON fetches that are the leading heap-exhaustion suspect
+// (FeedClient::fetchWeather/fetchStock/fetchSport, HomeAssistantClient's
+// entity-state polling) run on ActionWorker's separate task — a panic on
+// either task resets the whole SoC, so "was a heap-heavy fetch in flight
+// on the OTHER task when this panicked" is exactly the thing noteAlive()
+// alone can't answer. ActionScope tags "what's running" in its own RTC
+// slot for the scope's lifetime; recordIfAbnormalBoot() reads it back
+// alongside the heap snapshot.
+//
+// RAII, not a manual set/clear pair: every fetch function this wraps has
+// multiple early-return paths (bad HTTP code, bad JSON, short-circuit
+// guards), and a dtor-based clear can't be skipped by any of them the way
+// a call before each individual return could be. Construct it right
+// before the network/allocation-heavy work starts, as a local; let it
+// go out of scope normally.
+class ActionScope {
+public:
+    explicit ActionScope(const char* tag);
+    ~ActionScope();
+    ActionScope(const ActionScope&) = delete;
+    ActionScope& operator=(const ActionScope&) = delete;
+};
+
 } // namespace ResetLog

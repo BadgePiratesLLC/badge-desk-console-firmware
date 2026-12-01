@@ -1,6 +1,7 @@
 #include "Console/FeedClient.h"
 #include "Console/UsageServer.h"
 #include "Console/AuthToken.h"
+#include "Hardware/ResetLog.h"
 #include <Arduino.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
@@ -186,6 +187,7 @@ CardStore::CardIcon weatherIconForCode(const char* code) {
 // into weatherCfg.stationId so every poll after the first is one HTTPS
 // call, not three. Two sequential TLS sessions here, never open at once.
 bool resolveWeatherStation() {
+    ResetLog::ActionScope resetLogScope("feed:wx-station"); // Nexus b6e31c9b
     WiFiClientSecure client;
     client.setInsecure(); // public read-only feed — see FeedClient.h's setInsecure() boundary note
     HTTPClient http;
@@ -254,6 +256,10 @@ bool fetchWeather() {
     if (!weatherCfg.configured) return false;
     if (!weatherCfg.stationId[0] && !resolveWeatherStation()) return false;
 
+    // Nexus b6e31c9b: tags this task's RTC "what's running" slot for the
+    // duration of the TLS+JSON fetch below (ActionWorker's task, not the
+    // UI task) — see ResetLog::ActionScope's own comment for why.
+    ResetLog::ActionScope resetLogScope("feed:weather");
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;
@@ -327,6 +333,7 @@ bool fetchWeather() {
 
 bool fetchStock(size_t idx) {
     StockConfig& s = stocks[idx];
+    ResetLog::ActionScope resetLogScope("feed:stock"); // Nexus b6e31c9b
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;
@@ -433,6 +440,7 @@ CardStore::CardIcon sportsIconFor(const char* league) {
 
 bool fetchSport(size_t idx) {
     SportsConfig& s = sportsList[idx];
+    ResetLog::ActionScope resetLogScope("feed:sport"); // Nexus b6e31c9b
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;

@@ -30,25 +30,38 @@ RTC_DATA_ATTR uint32_t s_lastAliveUptimeMs = 0;
 RTC_DATA_ATTR uint32_t s_lastAliveFreeHeap = 0;
 RTC_DATA_ATTR uint32_t s_lastAliveMinFreeHeap = 0;
 
-// entry format: "reason|uptimeMs|freeHeap|minFreeHeap|pc" — pc is 0 for
-// every deliberate record() call site (there's no crash PC to give) and
-// for panics until a follow-up wires up esp_core_dump/RTC backtrace
-// capture (Nexus b6e31c9b asked for this; not done yet — see ota.cpp-style
-// RTC_DATA_ATTR precedent this file already follows for the rest). 0 is
-// never printed by historyText() so old-format 4-field entries already
-// written to a badge's NVS before this change keep reading back fine.
-void writeEntry(const char* reason, uint32_t upMs, uint32_t freeHeap, uint32_t minHeap, uint32_t pc) {
+// Nexus b6e31c9b follow-up: "what background op was in flight" — set by
+// ActionScope's ctor/dtor, read back by recordIfAbnormalBoot(). Empty
+// string = idle (no tagged scope was open). Fixed-size, not String: this
+// gets written from ActionWorker's task on a hot-ish path (every feed/HA
+// fetch) and RTC_DATA_ATTR globals can't be a heap-backed type anyway.
+constexpr size_t kActionTagLen = 20;
+RTC_DATA_ATTR char s_lastActionTag[kActionTagLen] = {0};
+
+// entry format: "reason|uptimeMs|freeHeap|minFreeHeap|pc|actionTag" — pc
+// is 0 for every deliberate record() call site (there's no crash PC to
+// give) and for panics until a follow-up wires up esp_core_dump/RTC
+// backtrace capture (Nexus b6e31c9b asked for this; not done yet — see
+// ota.cpp-style RTC_DATA_ATTR precedent this file already follows for the
+// rest). actionTag is empty for every deliberate record() call site (it's
+// a UI-task concept there, not interesting) and for panics until the
+// crashing boot happened to have one open. Both trailing fields are
+// optional on read so old-format entries already written to a badge's NVS
+// before this change keep reading back fine.
+void writeEntry(const char* reason, uint32_t upMs, uint32_t freeHeap, uint32_t minHeap,
+                 uint32_t pc, const char* actionTag) {
     Preferences p;
     if (!p.begin(kNamespace, false)) return;
 
     uint8_t slot = readCursor(p);
-    char entry[112];
-    snprintf(entry, sizeof(entry), "%s|%lu|%u|%u|%lu",
+    char entry[132];
+    snprintf(entry, sizeof(entry), "%s|%lu|%u|%u|%lu|%s",
               reason ? reason : "unknown",
               (unsigned long)upMs,
               (unsigned)freeHeap,
               (unsigned)minHeap,
-              (unsigned long)pc);
+              (unsigned long)pc,
+              (actionTag && actionTag[0]) ? actionTag : "");
     p.putString(slotKey(slot).c_str(), entry);
     p.putUChar(kKeyCursor, (slot + 1) % kSlotCount);
     p.end();
@@ -86,7 +99,11 @@ void recordIfAbnormalBoot() {
     if (!isAbnormalResetReason(reason)) return;
 
     writeEntry(abnormalResetTag(reason), s_lastAliveUptimeMs,
-               s_lastAliveFreeHeap, s_lastAliveMinFreeHeap, 0);
+               s_lastAliveFreeHeap, s_lastAliveMinFreeHeap, 0, s_lastActionTag);
+    // Clear so a second abnormal boot in a row (crash-on-boot loop, no
+    // ActionScope ever opened before the next panic) doesn't keep
+    // reporting a stale tag from the crash before last.
+    s_lastActionTag[0] = '\0';
 }
 
 } // namespace
@@ -99,13 +116,26 @@ void begin() {
 }
 
 void record(const char* reason) {
-    writeEntry(reason, millis(), ESP.getFreeHeap(), ESP.getMinFreeHeap(), 0);
+    writeEntry(reason, millis(), ESP.getFreeHeap(), ESP.getMinFreeHeap(), 0, "");
 }
 
 void noteAlive() {
     s_lastAliveUptimeMs = millis();
     s_lastAliveFreeHeap = ESP.getFreeHeap();
     s_lastAliveMinFreeHeap = ESP.getMinFreeHeap();
+}
+
+ActionScope::ActionScope(const char* tag) {
+    if (tag) {
+        strncpy(s_lastActionTag, tag, kActionTagLen - 1);
+        s_lastActionTag[kActionTagLen - 1] = '\0';
+    } else {
+        s_lastActionTag[0] = '\0';
+    }
+}
+
+ActionScope::~ActionScope() {
+    s_lastActionTag[0] = '\0';
 }
 
 String historyText() {
@@ -121,22 +151,25 @@ String historyText() {
         String entry = p.getString(slotKey(slot).c_str(), "");
         if (entry.isEmpty()) continue;
 
-        // entry is "reason|uptimeMs|freeHeap|minFreeHeap" (older badges,
-        // written before this change) or "reason|uptimeMs|freeHeap|
-        // minFreeHeap|pc" (this version). pc is optional on read so a
-        // badge's existing NVS history doesn't break when it OTAs onto
-        // firmware that knows about the 5th field.
+        // entry is "reason|uptimeMs|freeHeap|minFreeHeap" (oldest badges),
+        // "...|minFreeHeap|pc" (pc added for panics), or
+        // "...|minFreeHeap|pc|actionTag" (this version). pc and actionTag
+        // are both optional on read so a badge's existing NVS history
+        // doesn't break when it OTAs onto firmware that knows about the
+        // newer field(s).
         int p1 = entry.indexOf('|');
         int p2 = entry.indexOf('|', p1 + 1);
         int p3 = entry.indexOf('|', p2 + 1);
         if (p1 < 0 || p2 < 0 || p3 < 0) continue;
         int p4 = entry.indexOf('|', p3 + 1);
+        int p5 = (p4 < 0) ? -1 : entry.indexOf('|', p4 + 1);
 
         String reason = entry.substring(0, p1);
         String upMs = entry.substring(p1 + 1, p2);
         String freeHeap = entry.substring(p2 + 1, p3);
         String minHeap = (p4 < 0) ? entry.substring(p3 + 1) : entry.substring(p3 + 1, p4);
-        uint32_t pc = (p4 < 0) ? 0 : (uint32_t)entry.substring(p4 + 1).toInt();
+        uint32_t pc = (p4 < 0) ? 0 : (uint32_t)entry.substring(p4 + 1, (p5 < 0) ? entry.length() : p5).toInt();
+        String actionTag = (p5 < 0) ? String() : entry.substring(p5 + 1);
 
         out += "  - ";
         out += reason;
@@ -151,6 +184,10 @@ String historyText() {
             char pcBuf[16];
             snprintf(pcBuf, sizeof(pcBuf), ", pc 0x%08x", (unsigned)pc);
             out += pcBuf;
+        }
+        if (actionTag.length() > 0) {
+            out += ", action ";
+            out += actionTag;
         }
         out += ")\n";
     }
