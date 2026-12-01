@@ -441,6 +441,13 @@ void loop() {
     // same reasoning as any watchdog feed: whatever else below does or
     // doesn't finish, this one must not be skipped.
     NetWatchdog::loop();
+    // Nexus b6e31c9b: RTC-memory snapshot of heap/uptime "as of the last
+    // time loop() was definitely still running" — cheap reads, no I/O.
+    // If the next thing that happens is a panic/watchdog reset instead of
+    // another loop() iteration, ResetLog::begin() on the next boot uses
+    // this to record what the crash actually looked like, since the
+    // crashed code itself never gets a chance to call ResetLog::record().
+    ResetLog::noteAlive();
 
     lv_timer_handler();
     SleepManager::tick();

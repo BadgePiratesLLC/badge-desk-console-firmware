@@ -23,6 +23,62 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 
 ---
 
+## [2.5.1] — 2026-12-01
+
+**Not yet tagged/published — see the note below.**
+
+### Added (Nexus b6e31c9b — Jared's 06:20 CT readback: v2.5.0, uptime 58s,
+"Last reset: panic/exception"; Kevin: "it crashed when I tried to go into
+settings," intermittent, didn't recur on the very next attempt)
+- **Panic/watchdog resets now show up in the restart history, not just
+  deliberate `ESP.restart()` calls.** Every existing `ResetLog::record()`
+  call site is a piece of code on its way to a clean restart choosing to
+  log itself; a hardware panic or task-watchdog reset never reaches any of
+  those call sites — execution just stops — so it never appeared in the
+  history at all, even though that's exactly the case this log exists to
+  catch. `ResetLog::noteAlive()`, called once per `loop()` iteration,
+  keeps an RTC-memory snapshot (survives a software reset, not a power
+  cycle) of free/min-free heap and uptime; `ResetLog::begin()` now checks
+  `esp_reset_reason()` on every boot and, if it says this boot followed
+  `ESP_RST_PANIC`/`ESP_RST_TASK_WDT`/`ESP_RST_INT_WDT`/`ESP_RST_WDT` (the
+  same four reasons `otaBootLoopGuardTripped()` already treats as
+  abnormal), synthesizes a history entry from that snapshot instead of
+  needing the crashed code to have recorded anything.
+- The entry format gained an optional 5th field for a crash backtrace PC
+  (`reason|uptimeMs|freeHeap|minFreeHeap|pc`); `historyText()` reads both
+  the old 4-field and new 5-field shape so a badge's existing NVS history
+  survives the OTA. **The PC itself is not populated yet** — capturing it
+  needs `esp_core_dump`-to-RTC, which means an `sdkconfig` change this
+  session couldn't verify is boot-safe without hardware (this board has a
+  specific prior incident, Nexus 71d79183, where an unverified low-level
+  flash-mode change boot-looped it). Follow-up, needs a hardware
+  build/flash/verify cycle.
+
+### Investigated, not yet resolved — the actual panic
+Jared's three suspects for *why* it panics were: the 4-tab `lv_tabview`
+(PR #40) burst-allocating on a fragmented heap, an unchecked NULL from
+`lv_mem`, or the Device tab's new rows touching state from another task.
+Built a native-sim harness (`sim/`, links the real `CardApp.cpp`) that
+seeds realistic card/icon load and cycles Settings↔Grid, all 4 tabs, 300
+times in a row — LVGL's own internal 64KB pool (`lv_mem_monitor`) never
+drops below 46% free and shows zero fragmentation growth across every
+cycle: no leak, no burst anywhere near exhausting it. Also checked every
+getter `buildSettings()` calls (Wi-Fi SSID/IP, `HomeAssistantClient::
+configured()/connected()`, `OtaWorker::checkInFlight()/availableVersion()`)
+— all are static/cached reads, none block on network I/O, ruling out "a
+slow call inside Settings trips the 20s hardware task watchdog" too.
+
+That rules out LVGL's own allocator and a Settings-triggered WDT stall as
+the cause — but doesn't explain the ESP32 **system** heap drop Jared
+flagged (min-free ~110KB on 2.4.9, 41,860B by 2.5.0), which this desktop
+sim can't model (no Wi-Fi/lwIP/TLS stack). That drop, not the LVGL pool,
+is the more likely real suspect; finding it needs either a recurrence on
+real hardware (now that this release would actually record it) or a
+heap-readback probe run on the device itself. No hardware access this
+session — **does not close Nexus b6e31c9b**, and per that ticket, this
+build must not be tagged/published until the actual panic is found and
+fixed, not just made loggable.
+
 ## [2.5.0] — 2026-12-01
 
 This repo is a split of `BadgePiratesLLC/QACode_27` (private monorepo) into
