@@ -1,0 +1,106 @@
+name: Build and Publish OTA Firmware
+
+# Publishing is triggered by a TAG, not by merging to main.
+#
+# Merging is how code lands; publishing is how firmware reaches badges. Tying
+# them together means every README fix republishes, and nobody can merge
+# groundwork without shipping it. A tag is an explicit, reviewable decision to
+# release, and it gives every published image a permanent git reference.
+#
+# Release: bump BADGE_VERSION, add a CHANGELOG entry, merge, then
+#   git tag v2.5.0 && git push origin v2.5.0
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-and-publish:
+    # Self-hosted macOS runner on localllm, same as QACode_27 (this repo's
+    # firmware lines originally lived there before the split, Nexus 1d01c372).
+    runs-on: [self-hosted, localllm]
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: PlatformIO version
+        run: pio --version
+
+      - name: Build firmware
+        run: pio run -e desk_console
+
+      - name: Write OTA manifest
+        id: manifest
+        run: python write_version.py desk_console
+
+      # Sign the final binary (Nexus 4ad13f5e / 4e6cc6f3 in QACode_27). Every
+      # desk console on firmware new enough to run src/QA/ota.cpp's signature
+      # check will refuse any image without a matching firmware.bin.sig. Fail
+      # closed: no key secret, no publish.
+      - name: Sign firmware
+        env:
+          OTA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.OTA_SIGNING_PRIVATE_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OTA_SIGNING_PRIVATE_KEY_PEM:-}" ]; then
+            echo "::error::OTA_SIGNING_PRIVATE_KEY_PEM secret is not set -- refusing to publish an unsigned image badges will reject"
+            exit 1
+          fi
+          python3 tools/sign_firmware.py .pio/build/desk_console/firmware.bin
+
+      - name: Verify artifacts exist
+        run: |
+          set -euo pipefail
+          for f in .pio/build/desk_console/firmware.bin .pio/build/desk_console/firmware.bin.sig .pio/build/desk_console/version; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Expected artifact missing or empty: $f"
+              exit 1
+            fi
+          done
+          echo "firmware.bin: $(wc -c < .pio/build/desk_console/firmware.bin | tr -d ' ') bytes"
+          echo "version: $(cat .pio/build/desk_console/version)"
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      # DESK-N16R2 is this firmware line's own S3 prefix (BadgeVersion.h's
+      # BADGE_CODE_NAME_OVERRIDE) -- it can never collide with QACode_27's
+      # QA-N16R2 conference-badge namespace.
+      - name: Publish firmware and manifest
+        env:
+          CODE_NAME: ${{ steps.manifest.outputs.code_name }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CODE_NAME:-}" ]; then
+            echo "::error::code_name was not set by write_version.py"
+            exit 1
+          fi
+          if [ "$CODE_NAME" = "." ] || [[ "$CODE_NAME" == *"/"* ]]; then
+            echo "::error::Refusing to publish to the bucket root or a nested path: '$CODE_NAME'"
+            exit 1
+          fi
+          aws s3 cp .pio/build/desk_console/firmware.bin.sig "s3://bpotaupdates/${CODE_NAME}/firmware.bin.sig"
+          aws s3 cp .pio/build/desk_console/firmware.bin "s3://bpotaupdates/${CODE_NAME}/firmware.bin"
+          aws s3 cp .pio/build/desk_console/version      "s3://bpotaupdates/${CODE_NAME}/version"
+          echo "Published ${CODE_NAME} version ${VERSION}"
+
+      - name: Summary
+        env:
+          CODE_NAME: ${{ steps.manifest.outputs.code_name }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          {
+            echo "### OTA published"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Line | \`${CODE_NAME}\` |"
+            echo "| Version | \`${VERSION}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

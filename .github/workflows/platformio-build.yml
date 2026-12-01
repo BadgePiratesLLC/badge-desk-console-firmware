@@ -1,0 +1,38 @@
+name: PlatformIO CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    # Self-hosted macOS runner on localllm, same as QACode_27 (this repo's
+    # firmware lines originally lived there before the split, Nexus 1d01c372).
+    runs-on: [self-hosted, localllm]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: PlatformIO version
+        run: pio --version
+      - name: Build with PlatformIO
+        run: platformio run -e desk_console
+
+      # Catch a stale version before it becomes a published mistake: the
+      # manifest generator fails on a version the packed-integer format cannot
+      # round-trip, and CHANGELOG.md must document whatever we are about to be
+      # able to ship.
+      - name: Verify the release manifest can be generated
+        run: python write_version.py desk_console
+
+      - name: Verify CHANGELOG documents the current version
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/.*#define BADGE_VERSION "\([^"]*\)".*/\1/p' include/Hardware/BadgeVersion.h)
+          if [ -z "$VERSION" ]; then echo "::error::could not read BADGE_VERSION"; exit 1; fi
+          if ! grep -q "## \[$VERSION\]" CHANGELOG.md; then
+            echo "::error::BADGE_VERSION is $VERSION but CHANGELOG.md has no '## [$VERSION]' entry"
+            exit 1
+          fi
+          echo "CHANGELOG documents $VERSION"

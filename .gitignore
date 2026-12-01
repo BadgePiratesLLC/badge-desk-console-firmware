@@ -1,0 +1,27 @@
+.pio
+.vscode/
+.idea/
+*.iml
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# PlatformIO-specific files
+*.d
+*.o
+*.a
+*.s
+
+# OS-specific files
+.DS_Store
+Thumbs.db
+
+# Ignore VS Code C++ properties (auto-generated)
+.vscode/c_cpp_properties.json
+.vscode/launch.json

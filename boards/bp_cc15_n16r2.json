@@ -1,0 +1,70 @@
+{
+  "_comment": [
+    "BadgePirates CC15 badge — ESP32-S3-WROOM-1-N16R2.",
+    "",
+    "This exists because the stock esp32-s3-devkitc-1 manifest describes the N8",
+    "(8 MB flash, no PSRAM), which is NOT the part on this board. That was being",
+    "patched with a stack of board_build.* overrides in platformio.ini, which",
+    "worked but left PlatformIO printing 'ESP32-S3-DevKitC-1-N8 (8 MB QD, No",
+    "PSRAM)' on every build — a banner that actively misleads anyone reading it,",
+    "and four lines every new badge repo has to remember to copy.",
+    "",
+    "One file now declares the truth about the hardware. Same principle as",
+    "include/QA/board_config.h declaring what is populated.",
+    "",
+    "hwids includes the CH340 (1A86:7523) as well as the Espressif native USB",
+    "(303A:1001). The badge talks through a CH340N, so listing it lets PlatformIO",
+    "auto-detect the upload port instead of needing --upload-port COM3.",
+    "",
+    "flash_mode is DIO, not QIO, even though these parts have quad flash.",
+    "Forcing QIO into the image header boot-loops this hardware (Nexus 71d79183,",
+    "2026-11-23) -- confirmed on the raw boot log ('mode:DIO, clock div:1' is the",
+    "known-good state). memory_type stays qio_qspi because that only selects the",
+    "PSRAM driver (quad/QSPI, correct for the 2MB PSRAM on this part) -- it does",
+    "not force QIO flash. Before this fix, flash_mode here still said 'qio' and",
+    "every fresh build/OTA push would silently re-introduce the boot loop;",
+    "Dinesh's earlier fix was a one-off esptool --flash_mode keep override on a",
+    "single manual flash, not a source change."
+  ],
+  "build": {
+    "arduino": {
+      "ldscript": "esp32s3_out.ld",
+      "memory_type": "qio_qspi",
+      "partitions": "default_16MB.csv"
+    },
+    "core": "esp32",
+    "extra_flags": [
+      "-DARDUINO_ESP32S3_DEV",
+      "-DARDUINO_USB_MODE=1",
+      "-DARDUINO_RUNNING_CORE=1",
+      "-DARDUINO_EVENT_RUNNING_CORE=1",
+      "-DBOARD_HAS_PSRAM"
+    ],
+    "f_cpu": "240000000L",
+    "f_flash": "80000000L",
+    "flash_mode": "dio",
+    "hwids": [
+      ["0x303A", "0x1001"],
+      ["0x1A86", "0x7523"]
+    ],
+    "mcu": "esp32s3",
+    "variant": "esp32s3"
+  },
+  "connectivity": ["wifi", "bluetooth"],
+  "debug": {
+    "default_tool": "esp-builtin",
+    "onboard_tools": ["esp-builtin"],
+    "openocd_target": "esp32s3.cfg"
+  },
+  "frameworks": ["arduino", "espidf"],
+  "name": "BadgePirates CC15 (ESP32-S3-WROOM-1-N16R2, 16MB flash, 2MB PSRAM)",
+  "upload": {
+    "flash_size": "16MB",
+    "maximum_ram_size": 327680,
+    "maximum_size": 16777216,
+    "require_upload_port": true,
+    "speed": 460800
+  },
+  "url": "https://www.espressif.com/sites/default/files/documentation/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf",
+  "vendor": "BadgePirates"
+}

@@ -1,0 +1,17 @@
+{
+  "name": "BadgeHAL",
+  "version": "0.1.0",
+  "description": "Hardware abstraction layer for BadgePirates ESP32-S3 badges. Screen, touch, LEDs, rotary encoder, and the board's pin map and population flags. Deliberately contains no networking, no BadgePirates service calls, and no UI.",
+  "keywords": ["badgepirates", "esp32-s3", "hal", "badge"],
+  "authors": [{ "name": "BadgePirates LLC" }],
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "dependencies": [
+    { "name": "Adafruit NeoPixel", "owner": "adafruit" },
+    { "name": "TFT_eSPI", "owner": "bodmer" },
+    { "name": "ESP32RotaryEncoder", "owner": "MaffooClock" }
+  ],
+  "build": {
+    "flags": ["-I include"]
+  }
+}
