@@ -85,4 +85,19 @@ public:
     ActionScope& operator=(const ActionScope&) = delete;
 };
 
+// Nexus b6e31c9b round 3 (live 2.5.2 caught a real "panic-wdt (uptime 0s,
+// heap 0/0 free/min)" entry — noteAlive() never ran, so recordIfAbnormalBoot()
+// had nothing to report beyond "it was zero": either this boot's RTC domain
+// started fresh, or setup() panicked before loop() ever ran, and the two
+// look identical today). Call once from setup(), at each named checkpoint
+// (e.g. "boot:wifi" right before WiFiProvisioning::begin(), which runs in a
+// window before NetWatchdog::begin() has armed any task watchdog on this
+// task — a slow/wedged Wi-Fi connect there is the leading suspect for that
+// entry) and once more as "loop" from the top of loop(), so the NEXT
+// zero-heap panic says which setup() stage it never got past instead of
+// just "uptime 0". Same RTC_DATA_ATTR survives-a-software-reset reasoning as
+// noteAlive() above; same best-effort caveat (stale from a prior crash,
+// never wrong) applies when nothing marked a phase at all yet.
+void markBootPhase(const char* phase);
+
 } // namespace ResetLog

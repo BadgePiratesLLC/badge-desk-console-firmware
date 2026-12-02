@@ -38,30 +38,40 @@ RTC_DATA_ATTR uint32_t s_lastAliveMinFreeHeap = 0;
 constexpr size_t kActionTagLen = 20;
 RTC_DATA_ATTR char s_lastActionTag[kActionTagLen] = {0};
 
-// entry format: "reason|uptimeMs|freeHeap|minFreeHeap|pc|actionTag" — pc
-// is 0 for every deliberate record() call site (there's no crash PC to
+// Nexus b6e31c9b round 3: "which setup() checkpoint did we last pass" — set
+// by markBootPhase() from named spots in setup() (plus "loop" once loop()
+// itself starts), read back by recordIfAbnormalBoot(). Separate RTC slot
+// from s_lastActionTag: that one is ActionWorker's task-of-record for
+// background fetches, this one is the UI/setup task's own sequencing, and
+// they can legitimately differ on which boot stage a panic interrupted.
+constexpr size_t kPhaseLen = 20;
+RTC_DATA_ATTR char s_lastBootPhase[kPhaseLen] = {0};
+
+// entry format: "reason|uptimeMs|freeHeap|minFreeHeap|pc|actionTag|phase" —
+// pc is 0 for every deliberate record() call site (there's no crash PC to
 // give) and for panics until a follow-up wires up esp_core_dump/RTC
 // backtrace capture (Nexus b6e31c9b asked for this; not done yet — see
 // ota.cpp-style RTC_DATA_ATTR precedent this file already follows for the
-// rest). actionTag is empty for every deliberate record() call site (it's
-// a UI-task concept there, not interesting) and for panics until the
-// crashing boot happened to have one open. Both trailing fields are
-// optional on read so old-format entries already written to a badge's NVS
-// before this change keep reading back fine.
+// rest). actionTag/phase are empty for every deliberate record() call site
+// (both are UI/setup-task concepts there, not interesting) and for panics
+// until the crashing boot happened to have one open/set. All three trailing
+// fields are optional on read so old-format entries already written to a
+// badge's NVS before this change keep reading back fine.
 void writeEntry(const char* reason, uint32_t upMs, uint32_t freeHeap, uint32_t minHeap,
-                 uint32_t pc, const char* actionTag) {
+                 uint32_t pc, const char* actionTag, const char* phase) {
     Preferences p;
     if (!p.begin(kNamespace, false)) return;
 
     uint8_t slot = readCursor(p);
-    char entry[132];
-    snprintf(entry, sizeof(entry), "%s|%lu|%u|%u|%lu|%s",
+    char entry[160];
+    snprintf(entry, sizeof(entry), "%s|%lu|%u|%u|%lu|%s|%s",
               reason ? reason : "unknown",
               (unsigned long)upMs,
               (unsigned)freeHeap,
               (unsigned)minHeap,
               (unsigned long)pc,
-              (actionTag && actionTag[0]) ? actionTag : "");
+              (actionTag && actionTag[0]) ? actionTag : "",
+              (phase && phase[0]) ? phase : "");
     p.putString(slotKey(slot).c_str(), entry);
     p.putUChar(kKeyCursor, (slot + 1) % kSlotCount);
     p.end();
@@ -99,11 +109,13 @@ void recordIfAbnormalBoot() {
     if (!isAbnormalResetReason(reason)) return;
 
     writeEntry(abnormalResetTag(reason), s_lastAliveUptimeMs,
-               s_lastAliveFreeHeap, s_lastAliveMinFreeHeap, 0, s_lastActionTag);
+               s_lastAliveFreeHeap, s_lastAliveMinFreeHeap, 0, s_lastActionTag, s_lastBootPhase);
     // Clear so a second abnormal boot in a row (crash-on-boot loop, no
-    // ActionScope ever opened before the next panic) doesn't keep
-    // reporting a stale tag from the crash before last.
+    // ActionScope ever opened / no later markBootPhase() call reached
+    // before the next panic) doesn't keep reporting stale tags from the
+    // crash before last.
     s_lastActionTag[0] = '\0';
+    s_lastBootPhase[0] = '\0';
 }
 
 } // namespace
@@ -116,7 +128,7 @@ void begin() {
 }
 
 void record(const char* reason) {
-    writeEntry(reason, millis(), ESP.getFreeHeap(), ESP.getMinFreeHeap(), 0, "");
+    writeEntry(reason, millis(), ESP.getFreeHeap(), ESP.getMinFreeHeap(), 0, "", "");
 }
 
 void noteAlive() {
@@ -138,6 +150,15 @@ ActionScope::~ActionScope() {
     s_lastActionTag[0] = '\0';
 }
 
+void markBootPhase(const char* phase) {
+    if (phase) {
+        strncpy(s_lastBootPhase, phase, kPhaseLen - 1);
+        s_lastBootPhase[kPhaseLen - 1] = '\0';
+    } else {
+        s_lastBootPhase[0] = '\0';
+    }
+}
+
 String historyText() {
     Preferences p;
     if (!p.begin(kNamespace, true)) return String();
@@ -152,24 +173,27 @@ String historyText() {
         if (entry.isEmpty()) continue;
 
         // entry is "reason|uptimeMs|freeHeap|minFreeHeap" (oldest badges),
-        // "...|minFreeHeap|pc" (pc added for panics), or
-        // "...|minFreeHeap|pc|actionTag" (this version). pc and actionTag
-        // are both optional on read so a badge's existing NVS history
-        // doesn't break when it OTAs onto firmware that knows about the
-        // newer field(s).
+        // "...|minFreeHeap|pc" (pc added for panics),
+        // "...|minFreeHeap|pc|actionTag" (round 2), or
+        // "...|minFreeHeap|pc|actionTag|phase" (this version). pc, actionTag
+        // and phase are all optional on read so a badge's existing NVS
+        // history doesn't break when it OTAs onto firmware that knows about
+        // the newer field(s).
         int p1 = entry.indexOf('|');
         int p2 = entry.indexOf('|', p1 + 1);
         int p3 = entry.indexOf('|', p2 + 1);
         if (p1 < 0 || p2 < 0 || p3 < 0) continue;
         int p4 = entry.indexOf('|', p3 + 1);
         int p5 = (p4 < 0) ? -1 : entry.indexOf('|', p4 + 1);
+        int p6 = (p5 < 0) ? -1 : entry.indexOf('|', p5 + 1);
 
         String reason = entry.substring(0, p1);
         String upMs = entry.substring(p1 + 1, p2);
         String freeHeap = entry.substring(p2 + 1, p3);
         String minHeap = (p4 < 0) ? entry.substring(p3 + 1) : entry.substring(p3 + 1, p4);
         uint32_t pc = (p4 < 0) ? 0 : (uint32_t)entry.substring(p4 + 1, (p5 < 0) ? entry.length() : p5).toInt();
-        String actionTag = (p5 < 0) ? String() : entry.substring(p5 + 1);
+        String actionTag = (p5 < 0) ? String() : entry.substring(p5 + 1, (p6 < 0) ? entry.length() : p6);
+        String phase = (p6 < 0) ? String() : entry.substring(p6 + 1);
 
         out += "  - ";
         out += reason;
@@ -188,6 +212,10 @@ String historyText() {
         if (actionTag.length() > 0) {
             out += ", action ";
             out += actionTag;
+        }
+        if (phase.length() > 0) {
+            out += ", phase ";
+            out += phase;
         }
         out += ")\n";
     }

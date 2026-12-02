@@ -319,6 +319,15 @@ void setup() {
     // portal page also displays the /cards + /usage auth token (Nexus
     // 7c9c1a15) so whoever provisions the badge can copy it into the
     // host-side pusher config.
+    // Nexus b6e31c9b round 3: tagged because this is the one setup() stretch
+    // (until NetWatchdog::begin() below arms a task watchdog on this task)
+    // where nothing feeds any watchdog at all, and WiFiProvisioning::begin()
+    // can block here for up to kBootConnectAttempts * kStationConnectTimeoutMs
+    // (2*15s today) in tryConnect()'s delay loop if the saved network is slow
+    // to answer — the leading suspect for the live "panic-wdt (uptime 0s,
+    // heap 0/0 free/min)" entry this round's instrumentation exists to pin
+    // down next time it happens.
+    ResetLog::markBootPhase("boot:wifi");
     bootSplashStatus("Connecting to Wi-Fi");
     WiFiProvisioning::begin();
 
@@ -327,6 +336,7 @@ void setup() {
     // (the one that's about to become loop()'s task) and the Wi-Fi
     // disconnect/reconnect handler, so there is no boot-time window where
     // a disassociation or a wedge would go unanswered.
+    ResetLog::markBootPhase("boot:netwd");
     NetWatchdog::begin();
 
     // Header clock (Nexus 7175f3fc item 4). Non-blocking — just schedules
@@ -350,6 +360,7 @@ void setup() {
     // other outcome (unreachable server, no manifest, already latest, failed
     // download) logs and falls through so the app still boots. It also has
     // its own independent boot-loop guard in case something else goes wrong.
+    ResetLog::markBootPhase("boot:ota");
     bootSplashStatus("Checking for updates");
     OTA::checkOTABootSafe();
 
@@ -430,11 +441,18 @@ void setup() {
 
     bootSplashStatus("Ready");
 
+    ResetLog::markBootPhase("boot:ui-init");
     lv_obj_t* root = lv_screen_active();
     AppManager::init(root);
 }
 
 void loop() {
+    // Nexus b6e31c9b round 3: first loop() iteration means setup() finished
+    // clean — overwrites whatever "boot:*" checkpoint was last marked so a
+    // panic from here on reads "phase loop", not a stale setup stage that
+    // already finished fine.
+    ResetLog::markBootPhase("loop");
+
     // Nexus 453b2f9b: feeds the task watchdog armed in setup() and drives
     // the Wi-Fi reconnect/backoff + gateway-reachability soft-reboot — see
     // NetWatchdog.h. Runs first and unconditionally, every iteration,

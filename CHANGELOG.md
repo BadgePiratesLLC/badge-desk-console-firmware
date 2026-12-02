@@ -98,6 +98,38 @@ manifest check (6h interval, far less likely given it) got the same tag
 for completeness. **Still not a fix** — this only makes the *next* panic
 tell us whether a feed/HA/OTA fetch was in flight when it happened.
 
+### Added, third pass — tag which setup() checkpoint we last passed
+This build (an earlier commit on this same branch, bumped to 2.5.2 by a
+separate OTA-publish-script test, Nexus caedb1c0) is live on Kevin's
+console and already caught a real entry: `panic-wdt (uptime 0s, heap 0/0
+free/min)`. Heap/uptime both zero means `noteAlive()` never ran even once
+this power cycle — either a fresh RTC domain, or (the more interesting
+case) a panic during `setup()` itself, before `loop()` ever started. Both
+look identical today, and `setup()` has exactly one stretch — from
+`WiFiProvisioning::begin()` until `NetWatchdog::begin()` arms a task
+watchdog on this task a few lines later — where nothing feeds any
+watchdog at all. `tryConnect()`'s blocking `delay(250)` loop there can run
+up to `kBootConnectAttempts * kStationConnectTimeoutMs` (2×15s today) if
+the saved network is slow to answer; a wedge anywhere in that window is
+the leading suspect for the "panic-wdt" classification specifically
+(distinct from `panic-task-wdt`/`panic-int-wdt`, which can only fire once
+a task watchdog is actually armed).
+
+`ResetLog::markBootPhase()` tags a short string ("boot:wifi",
+"boot:netwd", "boot:ota", "boot:ui-init") at each named `setup()`
+checkpoint, same RTC-memory mechanism as `noteAlive()`/`ActionScope`, plus
+"loop" once `loop()` itself starts so a later run-time panic doesn't keep
+reporting a stale setup stage. `recordIfAbnormalBoot()` folds it into the
+synthesized entry as an optional 7th field. **Still not a fix, and does
+not explain the original 06:20 CT/58s-uptime Settings-tap panic this
+ticket opened with** (that one got well past `loop()` before crashing) —
+this is a second, newly-observed failure mode, not a resolution of the
+first. Next "panic-wdt" with `phase boot:wifi` (or a hang on Kevin's own
+console matching that window) would confirm this suspect; at that point
+the fix is bounding/feeding through `tryConnect()`'s loop, not guessed at
+here without hardware to verify a watchdog-timing change against (same
+caution as the still-unpopulated backtrace-PC field, Nexus 71d79183).
+
 ## [2.5.0] — 2026-12-01
 
 This repo is a split of `BadgePiratesLLC/QACode_27` (private monorepo) into
