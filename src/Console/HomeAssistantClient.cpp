@@ -1,6 +1,7 @@
 #include "Console/HomeAssistantClient.h"
 #include "Console/UsageServer.h"
 #include "Console/AuthToken.h"
+#include "Hardware/ResetLog.h"
 #include <Arduino.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
@@ -272,6 +273,7 @@ void upsertEntityCard(const WatchedEntity& w, const char* state, const char* uni
 // reason: a single entity's `attributes` can still run large (e.g. a
 // weather entity's forecast array).
 bool fetchEntityState(const WatchedEntity& w) {
+    ResetLog::ActionScope resetLogScope("ha:fetch-entity"); // Nexus b6e31c9b
     WiFiClient client;
     HTTPClient http;
     String url = String("http://") + haHost + ":" + haPort + "/api/states/" + w.entityId;
@@ -317,6 +319,7 @@ void startSnapshotAllWatched() {
 }
 
 bool callService(const char* svcDomain, const char* svc, const char* entityId) {
+    ResetLog::ActionScope resetLogScope("ha:call-service"); // Nexus b6e31c9b
     WiFiClient client;
     HTTPClient http;
     String url = String("http://") + haHost + ":" + haPort + "/api/services/" + svcDomain + "/" + svc;

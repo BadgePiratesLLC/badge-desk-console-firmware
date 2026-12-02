@@ -346,6 +346,7 @@ String otaUrlForChannel(const char* leaf) {
 #pragma endregion
 
 int OTA::getAvailableVersion() {
+    ResetLog::ActionScope resetLogScope("ota:check-version"); // Nexus b6e31c9b
     // WiFiClientSecure must outlive the HTTPClient that wraps it - locals are
     // destroyed in reverse declaration order, and HTTPClient's destructor
     // calls _client->stop() on it. Declaring HTTPClient first would destroy
