@@ -350,8 +350,15 @@ void setNightSchedule(bool enabled, uint8_t startHour24, uint8_t endHour24) {
     // picker: flipping this switch has to actually change behavior, so it
     // drives the mode too. A caller that also sets mode explicitly in the
     // same request (new UI) just overwrites this right back.
+    //
+    // Only call setMode() when the mode is actually changing — setMode()
+    // unconditionally clears any in-progress night wake override, so if a
+    // caller posts an unrelated field (e.g. {"brightnessPct":60}) while
+    // Schedule mode is already active and a tap just woke the screen for
+    // the night, re-asserting "enabled=true" here must not cut that wake
+    // window short (Nexus 5dfe58df QA finding).
     if (enabled) {
-        setMode(Mode::Schedule);
+        if (currentMode != Mode::Schedule) setMode(Mode::Schedule);
     } else if (currentMode == Mode::Schedule) {
         setMode(Mode::Timeout);
     }
