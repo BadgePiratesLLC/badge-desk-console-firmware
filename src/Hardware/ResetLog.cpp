@@ -19,24 +19,38 @@ String slotKey(uint8_t slot) {
     return String("r") + slot;
 }
 
-// Nexus b6e31c9b: RTC memory, not NVS — updated every loop() iteration by
-// noteAlive(), so it survives whatever software reset is about to happen
-// (panic, task watchdog, ESP.restart()) but doesn't need flash writes on
-// every tick the way an NVS-backed version would. Resets to 0 on a real
-// power cycle, which is harmless: recordIfAbnormalBoot() only trusts these
-// values when esp_reset_reason() itself says this boot followed an
-// abnormal reset, and a power cycle is never classified as one.
-RTC_DATA_ATTR uint32_t s_lastAliveUptimeMs = 0;
-RTC_DATA_ATTR uint32_t s_lastAliveFreeHeap = 0;
-RTC_DATA_ATTR uint32_t s_lastAliveMinFreeHeap = 0;
+// Nexus b6e31c9b round 4 (Codex P1 on this PR, 12:49 CT, finally answered):
+// RTC_DATA_ATTR is reloaded from the firmware image on every boot that
+// ISN'T a deep-sleep wake — the ESP-IDF bootloader re-applies RTC_DATA
+// segment initializers on panic/task-watchdog/interrupt-watchdog/WDT resets
+// too, not just power-on. That's exactly the four reset reasons this file
+// exists to survive, so every "synthesized" entry recordIfAbnormalBoot()
+// ever wrote was reporting its own zero-initializer, not the real pre-crash
+// snapshot — confirmed live: the one real panic 2.5.2 caught on Kevin's
+// console was "panic-wdt (uptime 0s, heap 0/0 free/min)" for exactly this
+// reason, not because it crashed before noteAlive() ran.
+//
+// RTC_NOINIT_ATTR is the attribute that actually keeps its bits across
+// those reset types — nothing re-initializes it, ever, except a true
+// power-on/brownout, and even then it's leftover garbage rather than
+// zeroed. s_rtcMagic is how resetRtcStateIfColdBoot() (called first thing
+// from begin()) tells "freshly power-cycled, this garbage means nothing"
+// apart from "mid-session, these are real values" — a cheap substitute for
+// the zero-initialization RTC_DATA_ATTR used to give us by accident, now
+// done deliberately and only when it's actually a cold boot.
+constexpr uint32_t kRtcMagic = 0xB6E31C9Bu; // this ticket's id — memorable in a debugger dump
+RTC_NOINIT_ATTR uint32_t s_rtcMagic;
+RTC_NOINIT_ATTR uint32_t s_lastAliveUptimeMs;
+RTC_NOINIT_ATTR uint32_t s_lastAliveFreeHeap;
+RTC_NOINIT_ATTR uint32_t s_lastAliveMinFreeHeap;
 
 // Nexus b6e31c9b follow-up: "what background op was in flight" — set by
 // ActionScope's ctor/dtor, read back by recordIfAbnormalBoot(). Empty
 // string = idle (no tagged scope was open). Fixed-size, not String: this
 // gets written from ActionWorker's task on a hot-ish path (every feed/HA
-// fetch) and RTC_DATA_ATTR globals can't be a heap-backed type anyway.
+// fetch) and an RTC-memory global can't be a heap-backed type anyway.
 constexpr size_t kActionTagLen = 20;
-RTC_DATA_ATTR char s_lastActionTag[kActionTagLen] = {0};
+RTC_NOINIT_ATTR char s_lastActionTag[kActionTagLen];
 
 // Nexus b6e31c9b round 3: "which setup() checkpoint did we last pass" — set
 // by markBootPhase() from named spots in setup() (plus "loop" once loop()
@@ -45,7 +59,20 @@ RTC_DATA_ATTR char s_lastActionTag[kActionTagLen] = {0};
 // background fetches, this one is the UI/setup task's own sequencing, and
 // they can legitimately differ on which boot stage a panic interrupted.
 constexpr size_t kPhaseLen = 20;
-RTC_DATA_ATTR char s_lastBootPhase[kPhaseLen] = {0};
+RTC_NOINIT_ATTR char s_lastBootPhase[kPhaseLen];
+
+// Must run before anything above is read OR written this boot — see the
+// kRtcMagic comment. Only begin() calls this (once, first thing), so every
+// other function in this file can assume it already ran this power cycle.
+void resetRtcStateIfColdBoot() {
+    if (s_rtcMagic == kRtcMagic) return;
+    s_rtcMagic = kRtcMagic;
+    s_lastAliveUptimeMs = 0;
+    s_lastAliveFreeHeap = 0;
+    s_lastAliveMinFreeHeap = 0;
+    s_lastActionTag[0] = '\0';
+    s_lastBootPhase[0] = '\0';
+}
 
 // entry format: "reason|uptimeMs|freeHeap|minFreeHeap|pc|actionTag|phase" —
 // pc is 0 for every deliberate record() call site (there's no crash PC to
@@ -121,9 +148,11 @@ void recordIfAbnormalBoot() {
 } // namespace
 
 void begin() {
-    // Nothing to precompute — historyText() reads NVS fresh on every call,
-    // which is cheap and means it can never show a stale snapshot from
-    // boot if something elsewhere also writes to this namespace.
+    // Must come first: recordIfAbnormalBoot() below reads the RTC-memory
+    // snapshot, and resetRtcStateIfColdBoot() is what makes "this boot's
+    // reset reason isn't abnormal anyway" the only case where that snapshot
+    // might be leftover garbage rather than meaningful.
+    resetRtcStateIfColdBoot();
     recordIfAbnormalBoot();
 }
 

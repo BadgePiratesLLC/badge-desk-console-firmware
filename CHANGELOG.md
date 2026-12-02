@@ -124,11 +124,47 @@ synthesized entry as an optional 7th field. **Still not a fix, and does
 not explain the original 06:20 CT/58s-uptime Settings-tap panic this
 ticket opened with** (that one got well past `loop()` before crashing) —
 this is a second, newly-observed failure mode, not a resolution of the
-first. Next "panic-wdt" with `phase boot:wifi` (or a hang on Kevin's own
-console matching that window) would confirm this suspect; at that point
-the fix is bounding/feeding through `tryConnect()`'s loop, not guessed at
-here without hardware to verify a watchdog-timing change against (same
-caution as the still-unpopulated backtrace-PC field, Nexus 71d79183).
+first.
+
+### Added, fourth pass — the heap/uptime snapshot was never surviving a panic at all
+Codex's P2 on this PR's first commit (12-01 12:49 CT, unanswered until
+now) is right, and it retires most of the "phase" reasoning two
+paragraphs up: `RTC_DATA_ATTR` is reloaded from the firmware image's
+zero-initializer on **every** reset that isn't a deep-sleep wake,
+including panic/task-watchdog/interrupt-watchdog/WDT — not just a real
+power cycle, which is what this file's comments (wrongly) assumed since
+round 1. That means the live "panic-wdt (uptime 0s, heap 0/0 free/min)"
+entry says nothing about *when* in boot it crashed — every synthesized
+panic entry was always going to read zero, because `recordIfAbnormalBoot()`
+runs after the reset that already wiped `s_lastAliveUptimeMs` and friends
+back to their compiled initial value. The boot-phase instrumentation above
+is still worth keeping (once this is fixed, it will actually mean
+something), but the "boot:wifi window, 2×15s unfed `tryConnect()` loop"
+theory is unconfirmed, not evidenced, by that one 0/0 entry — it was
+never going to show anything else regardless of when the panic hit.
+
+Switched every RTC snapshot this file keeps (`s_lastAliveUptimeMs/
+FreeHeap/MinFreeHeap`, `s_lastActionTag`, `s_lastBootPhase`) from
+`RTC_DATA_ATTR` to `RTC_NOINIT_ATTR`, which is genuinely never
+re-initialized except by a true power-on/brownout — and even then it's
+leftover garbage, not zero, so `s_rtcMagic` (a fixed constant,
+`resetRtcStateIfColdBoot()`, called first thing in `begin()`) is what
+tells a real cold boot's garbage apart from a real crash's real numbers.
+Also worth noting for a separate ticket, **not fixed here**: `src/QA/
+ota.cpp`'s `otaBootLoopGuardTripped()` has the identical bug in
+`s_otaSoftResetStreak` (also `RTC_DATA_ATTR`) — a guard built specifically
+to catch repeated panic/watchdog resets during OTA (Nexus 6c780ce2, after
+the cd67e722 bricking incident) whose own streak counter gets wiped by
+every one of the resets it exists to count, so it can never reach its
+trip threshold from that failure mode. Flagged on Nexus b6e31c9b rather
+than touched here — different file, different ticket's safety-critical
+code, needs its own hardware-verified fix.
+
+`pio run -e desk_console` clean, same RAM/Flash as before (42.8%/26.8%).
+Once this ships and the *next* abnormal reset is captured, that entry's
+heap/uptime (and boot phase, if it's a setup()-time crash) will finally
+be the real pre-crash numbers — the first time since this log existed
+that they will be.
 
 ## [2.5.0] — 2026-12-01
 
