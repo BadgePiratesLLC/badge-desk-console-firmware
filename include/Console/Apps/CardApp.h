@@ -232,10 +232,11 @@ private:
     void buildSleepSettings();
     void refreshSleepSettingsStyles(); // keeps the widgets honest if SleepManager's state changed elsewhere (e.g. the /sleep-config HTTP route) while this screen is open
     static void sleepBackClickedHandler(lv_event_t* e);
+    static void sleepModeChangedHandler(lv_event_t* e); // Nexus 5dfe58df: Always on / Timeout / Schedule picker
     static void sleepBrightnessChangedHandler(lv_event_t* e); // LV_EVENT_VALUE_CHANGED: live preview
     static void sleepBrightnessReleasedHandler(lv_event_t* e); // LV_EVENT_RELEASED: persist to NVS
     static void sleepTimeoutChangedHandler(lv_event_t* e);
-    static void sleepNightChangedHandler(lv_event_t* e); // shared by the enable switch and both hour dropdowns
+    static void sleepNightChangedHandler(lv_event_t* e); // shared by both hour dropdowns
 
     static void tileClickedHandler(lv_event_t* e);
     static void centerTileClickedHandler(lv_event_t* e); // Pairing (unpaired) or Settings (paired)
@@ -350,12 +351,14 @@ private:
     // list container — debugSetSettingsTabForSim() above drives it directly.
     lv_obj_t* settingsContainer = nullptr;
 
-    // Sleep-mode widgets (Nexus 5532d64a)
+    // Sleep-mode widgets (Nexus 5532d64a, mode picker added in 5dfe58df)
     lv_obj_t* sleepContainer = nullptr;
+    lv_obj_t* sleepModeDropdown = nullptr;
     lv_obj_t* sleepBrightnessSlider = nullptr;
     lv_obj_t* sleepBrightnessValueLabel = nullptr;
+    lv_obj_t* sleepTimeoutSection = nullptr;
     lv_obj_t* sleepTimeoutDropdown = nullptr;
-    lv_obj_t* sleepNightSwitch = nullptr;
+    lv_obj_t* sleepNightSection = nullptr;
     lv_obj_t* sleepNightStartDropdown = nullptr;
     lv_obj_t* sleepNightEndDropdown = nullptr;
 
