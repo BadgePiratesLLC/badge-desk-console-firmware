@@ -185,7 +185,10 @@ CardStore::CardIcon weatherIconForCode(const char* code) {
 
 // points -> observationStations -> first station id (e.g. "KMKC"), cached
 // into weatherCfg.stationId so every poll after the first is one HTTPS
-// call, not three. Two sequential TLS sessions here, never open at once.
+// call, not three. Two sequential TLS sessions here — each one's
+// setReuse(false) (Nexus b6e31c9b) is what actually makes that true; HTTPClient
+// would otherwise leave the first session's buffers allocated while the
+// second one opens, since nothing here ever reuses either connection.
 bool resolveWeatherStation() {
     ResetLog::ActionScope resetLogScope("feed:wx-station"); // Nexus b6e31c9b
     WiFiClientSecure client;
@@ -197,6 +200,18 @@ bool resolveWeatherStation() {
     http.addHeader("User-Agent", kUserAgent);
     http.setConnectTimeout(4000);
     http.setTimeout(4000);
+    // Nexus b6e31c9b: HTTPClient::_reuse defaults to true, so end() below
+    // would skip _client->stop() ("tcp keep open for reuse") and leave this
+    // TLS session's mbedTLS buffers (~16-34KB) allocated for the rest of
+    // this function — exactly while client2/http2 below opens a SECOND,
+    // concurrent TLS session for the stations lookup. Nothing in this
+    // function ever reuses the connection (client/http are never touched
+    // again after this block), so the "kept open" session was pure waste,
+    // held alive only by C++ scope, not by any real reuse. That one-time
+    // double-session spike right after boot/reconfigure is what sets
+    // ESP.getMinFreeHeap()'s permanent low-water mark — the 110KB (2.4.9)
+    // -> 41-42KB (2.5.0+) drop this ticket opened on.
+    http.setReuse(false);
     int code = http.GET();
     if (code != 200) {
         Serial.printf("[feed] weather points lookup -> HTTP %d\n", code);
@@ -223,6 +238,7 @@ bool resolveWeatherStation() {
     http2.addHeader("User-Agent", kUserAgent);
     http2.setConnectTimeout(4000);
     http2.setTimeout(4000);
+    http2.setReuse(false); // Nexus b6e31c9b: same reasoning as http.setReuse() above
     code = http2.GET();
     if (code != 200) {
         Serial.printf("[feed] weather stations lookup -> HTTP %d\n", code);
@@ -269,6 +285,7 @@ bool fetchWeather() {
     http.addHeader("User-Agent", kUserAgent);
     http.setConnectTimeout(4000);
     http.setTimeout(4000);
+    http.setReuse(false); // Nexus b6e31c9b: this connection is never reused, see resolveWeatherStation()'s comment
     int code = http.GET();
     if (code != 200) {
         Serial.printf("[feed] weather observation -> HTTP %d\n", code);
@@ -343,6 +360,7 @@ bool fetchStock(size_t idx) {
     http.addHeader("User-Agent", kUserAgent);
     http.setConnectTimeout(4000);
     http.setTimeout(4000);
+    http.setReuse(false); // Nexus b6e31c9b: this connection is never reused, see resolveWeatherStation()'s comment
     int code = http.GET();
     if (code != 200) {
         Serial.printf("[feed] stock %s -> HTTP %d\n", s.ticker, code);
@@ -450,6 +468,7 @@ bool fetchSport(size_t idx) {
     http.addHeader("User-Agent", kUserAgent);
     http.setConnectTimeout(4000);
     http.setTimeout(4000);
+    http.setReuse(false); // Nexus b6e31c9b: this connection is never reused, see resolveWeatherStation()'s comment
     int code = http.GET();
     if (code == 404 || code == 400) {
         Serial.printf("[feed] sports %s/%s: no such team/league\n", s.league, s.team);

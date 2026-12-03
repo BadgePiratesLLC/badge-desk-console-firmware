@@ -23,9 +23,15 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 
 ---
 
-## [2.5.1] — 2026-12-01
+## [2.5.4] — 2026-12-03
 
-**Not yet tagged/published — see the note below.**
+**Not yet tagged/published — see the note below.** `BADGE_VERSION` was
+`2.5.1` on `main` (PR #2's bump) while `2.5.2`/`2.5.3` were ad hoc,
+never-committed bumps applied only at local build/stage time for live
+testing on Kevin's console (Nexus b6e31c9b's own bulletin trail) — this
+commit jumps `main` straight to `2.5.4` to stay ahead of what is actually
+live rather than re-using a number the OTA manifest's packed-integer
+version check would treat as a downgrade.
 
 ### Added (Nexus b6e31c9b — Jared's 06:20 CT readback: v2.5.0, uptime 58s,
 "Last reset: panic/exception"; Kevin: "it crashed when I tried to go into
@@ -165,6 +171,53 @@ Once this ships and the *next* abnormal reset is captured, that entry's
 heap/uptime (and boot phase, if it's a setup()-time crash) will finally
 be the real pre-crash numbers — the first time since this log existed
 that they will be.
+
+### Fixed, fifth pass — a concrete suspect for the heap drop itself
+`resolveWeatherStation()` (`FeedClient.cpp`, new in the 2.5.x weather
+feature — the feature that lines up with this ticket's "min-free heap
+has been ~41-42KB since 2.4.9's ~110KB" observation) opens TWO
+`WiFiClientSecure`/`HTTPClient` pairs in the same function body: `client`/
+`http` for the `points` lookup, then `client2`/`http2` for the
+`observationStations` lookup. Its own comment claimed these are "two
+sequential TLS sessions... never open at once," but that was never
+actually true: `HTTPClient::_reuse` defaults to `true`
+(`HTTPClient.h:280`), so `http.end()`'s `disconnect(false)` takes the
+"tcp keep open for reuse" branch and skips `_client->stop()` entirely
+(`HTTPClient.cpp:392-396`) — `client`'s mbedTLS session (RX+TX record
+buffers, `ssl_client.cpp`'s `stop_ssl_socket()` never runs) stays fully
+allocated for the rest of the function, exactly while `client2` opens a
+*second*, concurrent TLS session for the stations lookup. Nothing in
+this function ever actually reuses either connection (both `client`/
+`http` and `client2`/`http2` are discarded at function return), so the
+"kept open" session was pure waste, held alive by nothing but C++ scope
+— and `resolveWeatherStation()` runs once per boot/reconfigure (its
+result is cached into `weatherCfg.stationId`), which matches `ESP.
+getMinFreeHeap()`'s behavior as a one-time, permanent low-water mark
+rather than a progressive leak: the drop is the same size regardless of
+whether uptime is 53s or 24000s+.
+
+Added `http.setReuse(false)` / `http2.setReuse(false)` right after each
+`begin()` so `end()` unconditionally calls `stop()` and the first
+session's buffers are actually freed before the second opens — making
+the existing "one TLS session at a time" comment true instead of
+aspirational. Also added the same call to `fetchWeather()`/`fetchStock()`/
+`fetchSport()` for consistency/defense-in-depth: those each only ever
+hold one client, so there's no concurrent-doubling bug there today, but
+leaving `_reuse` at its default there too meant each connection sat in
+"kept open for reuse, never actually reused" limbo until its enclosing
+function returned, for no benefit.
+
+This is a real, verified-against-the-vendored-library-source bug and a
+plausible contributor to the ticket's heap-floor regression, not a
+simulated or hand-waved one — but it is NOT confirmed to be the actual
+panic's trigger. It explains why the floor moved, which plausibly
+explains why a previously-survivable allocation (Kevin's original 06:20
+CT Settings-tap panic) tipped over, but confirming that chain needs the
+real backtrace/heap/action-tag data this ticket's earlier passes
+instrumented for, captured on a live device running this fix, on the
+*next* abnormal reset — same caveat every pass before this one has
+carried. `pio run -e desk_console` clean, same RAM/Flash as before
+(42.8%/26.8%).
 
 ## [2.5.0] — 2026-12-01
 
