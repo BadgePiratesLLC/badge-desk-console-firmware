@@ -305,6 +305,43 @@ void handleTileMovePost() {
     }
 }
 
+// POST /tile-add — Nexus 281ee5a2 slice 4 (layout editor, "+ Add"). Body:
+// {"pluginId": "<feed id>", "value": "<buyer input>"} — a tap on an empty
+// slot's "+ Add" button, where the browser already picked which feed
+// type (pluginId) and collected the one text value that feed needs (a
+// symbol, a city, etc.). Same dumb-relay shape as /tile-edit/-move above
+// (unauthenticated, same-origin convenience page): this handler does no
+// validation of the value itself, it just forwards to whichever host
+// last pushed cards and reports back whatever that host decided
+// (success, "already at max", "unrecognized city", ...) so the browser
+// can show the buyer exactly why an add failed.
+void handleTileAddPost() {
+    NetWatchdog::noteRequestServed();
+    if (server.method() != HTTP_POST) {
+        server.send(405, "text/plain", "POST only");
+        return;
+    }
+    String body = server.arg("plain");
+    JsonDocument doc;
+    if (deserializeJson(doc, body) || !(doc["pluginId"] | "")[0] || !(doc["value"] | "")[0]) {
+        server.send(400, "text/plain", "bad json: need {\"pluginId\":..., \"value\":...}");
+        return;
+    }
+    if (!ActionClient::hasHost()) {
+        server.send(502, "text/plain", "no host has pushed cards to this badge yet this boot");
+        return;
+    }
+    int hostStatus = 0;
+    bool ok = ActionClient::sendAdd(body.c_str(), &hostStatus);
+    if (ok) {
+        server.send(200, "text/plain", "ok");
+    } else {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "host rejected add (status %d)", hostStatus);
+        server.send(hostStatus >= 400 && hostStatus < 600 ? hostStatus : 502, "text/plain", msg);
+    }
+}
+
 // DEPRECATED path — see UsageServer.h. Every field here is optional-safe:
 // a host that hasn't computed a metric yet (e.g. spendTodayUsd) sends it
 // as null/absent rather than a fabricated 0, and we preserve that as
@@ -597,6 +634,7 @@ void begin(uint16_t port) {
     server.on("/layout", HTTP_GET, handleLayoutGet);
     server.on("/tile-edit", HTTP_POST, handleTileEditPost);
     server.on("/tile-move", HTTP_POST, handleTileMovePost);
+    server.on("/tile-add", HTTP_POST, handleTileAddPost);
     server.on("/usage", HTTP_POST, handleUsagePost);
     server.on("/pair", HTTP_POST, handlePairPost);
     server.on("/wifi", HTTP_POST, handleWifiPost);

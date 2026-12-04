@@ -51,4 +51,11 @@ bool sendEdit(const char* bodyJson, int* statusOut);
 // of N round trips). statusOut semantics match sendEdit().
 bool sendMove(const char* bodyJson, int* statusOut);
 
+// Nexus 281ee5a2 slice 4 (layout editor, "+ Add"): relays a tap on an
+// empty slot's "+ Add" button, same shape as sendEdit()/sendMove() —
+// bodyJson is sent verbatim as the POST /add body (UsageServer.cpp's
+// /tile-add handler builds it from the browser's chosen feed type plus
+// whatever the buyer typed). statusOut semantics match sendEdit().
+bool sendAdd(const char* bodyJson, int* statusOut);
+
 } // namespace ActionClient

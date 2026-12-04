@@ -40,22 +40,66 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
   becoming the real OTA source for `s3://bpotaupdates/DESK-N16R2/`, not a
   one-off bug fix — see the status note below.
 
-### Known gap — NOT yet the release path
-As of this entry, `main` here is still **behind** the QACode_27 build
-that actually ships to the live console: drift in `FeedClient.cpp`,
-`UsageServer.cpp`, `TouchLog.cpp`, `ActionClient.cpp`,
-`HomeAssistantClient.cpp`, and `WiFiProvisioning.cpp` (diff-verified
-2026-12-03, QACode_27 `src/Console/` vs. this repo's — note some of these
-diffs go the OTHER way, e.g. this repo already has `ResetLog::ActionScope`
-tagging in `FeedClient.cpp`/`HomeAssistantClient.cpp` that QACode_27
-lacks, and QACode_27 has an `ActionClient::sendAdd()` this repo doesn't —
-this is a real two-way reconciliation, not a one-directional port).
-**Do not retire QACode_27's `env:desk_console` or point the live
-console's OTA channel at this repo until that gap is closed and
-verified** — doing so before feature parity would just repeat this
-ticket's own incident in reverse. Tracking this gap as a precondition is
-Nexus 10f4e073's explicit "pick ONE source of truth" ask; closing it is
-follow-up work, not done here.
+### Remaining known gap — diagnostic-only, does not block cutover
+One item from the 2026-12-03 drift audit below is still not ported:
+QACode_27's `TouchLog.cpp` wake-tap latency probe (Nexus b978dcc8 —
+`firstDrawMs`/`downToDrawMs`, `recordWake()`, `noteFirstDrawIfPending()`,
+`lastWakeDetectedMs`). It's a debugging aid Kevin/Gilfoyle read alongside
+a stopwatch to measure screen-wake latency, wired to a `DRAW_MAIN_END`
+LVGL hook in `console_main.cpp` — nothing in normal buyer-facing behavior
+calls or depends on it. Deferred as follow-up rather than blocking this
+release; `/touch-log` still works here, it just won't report a
+`lastWakeDetectedMs` field until this is ported.
+
+---
+
+## [2.5.7] — 2026-12-04
+
+### Added (Nexus 10f4e073 — single-source-of-truth cutover)
+- **Screen mode picker — Always on / Timeout / Schedule (Nexus 5dfe58df,
+  PR #4's `ce501005`+`57424459`), already native to this repo** (PR #4
+  merged here 2026-12-02, before the anti-rollback gap made this repo
+  unable to ship it) — this release is what finally carries it to the
+  live console.
+- **Night-mode OTA auto-install + `OtaWorker` concurrency guard**,
+  ported in the `[2.5.5]` entry below — carried into this release.
+- **`ActionClient::sendAdd()` + `POST /tile-add`, ported from QACode_27
+  (Nexus 281ee5a2 slice 4).** The layout editor's "+ Add" button on an
+  empty tile slot relays to whichever host last pushed cards, same
+  dumb-relay shape as the existing `/tile-edit`/`/tile-move`. This
+  repo's `handleLayoutGet()` already served the browser-side "+ Add" UI
+  (byte-identical to QACode_27's) — only the backend handler was
+  missing, so the button 404'd here until now.
+- **Boot splash restored to Kevin's approved ASCII-art design (Nexus
+  b6278d97), via `include/Console/BootSplash.h` ported from QACode_27.**
+  This repo's own splash was still the superseded `f43f153a` block-glyph
+  design and never got Kevin's "2!! that is it, perfect" revision or the
+  typewriter boot-log add-on — shipping it as-is would have been a
+  visible regression on a screen Kevin specifically signed off on days
+  ago. `console_main.cpp`'s `ResetLog::markBootPhase()` panic-diagnostic
+  checkpoints (Nexus b6e31c9b round 3, this repo's own addition that
+  QACode_27 never got) are kept alongside the restored splash calls —
+  this was a genuine two-way merge, not a one-directional copy.
+- `BADGE_VERSION` 2.5.5 → 2.5.7, matching the live console's current
+  release line.
+
+### Resolved — the "Known gap" note above
+Of the six files flagged 2026-12-03 as two-way-drifted
+(`FeedClient.cpp`, `UsageServer.cpp`, `TouchLog.cpp`, `ActionClient.cpp`,
+`HomeAssistantClient.cpp`, `WiFiProvisioning.cpp`) plus `console_main.cpp`
+(found during this round, missed by the original file list): `FeedClient.cpp`
+and `HomeAssistantClient.cpp` needed nothing, this repo was already ahead
+(`ResetLog::ActionScope` tagging). `ActionClient.cpp`/`UsageServer.cpp`
+needed `sendAdd()`/`/tile-add` (above). `WiFiProvisioning.cpp` and
+`console_main.cpp` needed the boot-splash wiring (above). Only
+`TouchLog.cpp`'s wake-tap diagnostic remains — see the note above this
+entry.
+
+**This repo is now the release path.** Tag this commit, publish to
+`s3://bpotaupdates/DESK-N16R2/`, and retire `QACode_27`'s `env:desk_console`
+— it stays in that repo's history as a reference/rollback copy, but no
+future desk-console release is built from it. See QACode_27's own
+CHANGELOG for the matching retirement note.
 
 ---
 
