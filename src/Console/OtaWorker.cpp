@@ -1,6 +1,7 @@
 #include "Console/OtaWorker.h"
 #include "Console/UsageServer.h"
 #include "Console/AuthToken.h"
+#include "Console/SleepManager.h"
 #include "QA/ota.hpp"
 #include "Hardware/BadgeVersion.h"
 #include <ArduinoJson.h>
@@ -29,6 +30,41 @@ void doOneCheck() {
     inFlight = false;
 }
 
+// Nexus d2f116ae (ad98fbf6 AC#3 second half): "install on a tap, OR
+// automatically during the night-mode window — never mid-use without
+// asking." isBacklightOff() is the "never mid-use" guard: it's false
+// whenever a tap has woken the screen (SleepManager::noteActivity()), even
+// during the night window's own 60s wake grace, so this can never fire out
+// from under someone looking at the badge.
+//
+// autoInstallAttempted limits this to one attempt per night window, not
+// one attempt per sleep - it resets when inNightWindow() goes false, which
+// happens every window regardless of whether anything ever woke the
+// screen. Resetting on isBacklightOff() instead would leave a console that
+// never gets tapped (idle-timeout sleep, no night-induced wake) stuck
+// suppressed across every subsequent night after a single failed
+// download.
+bool autoInstallAttempted = false;
+
+void maybeAutoInstall() {
+    if (!SleepManager::inNightWindow()) {
+        autoInstallAttempted = false;
+        return;
+    }
+    if (autoInstallAttempted) return;
+    if (!SleepManager::isBacklightOff()) return;
+    if (OTA::installInProgress()) return; // already running via another path
+    if (inFlight) return; // don't race a manual/periodic manifest check
+    if (availableVersionBuf[0] == '\0') return;
+
+    autoInstallAttempted = true;
+    String toInstall = availableVersionBuf;
+    // Same signed verify-then-Update.end path the on-device tap and
+    // /ota-update use (OTA::installUpdate() doc comment) — success ends in
+    // ESP.restart() and never returns here; only a failed install does.
+    OTA::installUpdate(toInstall);
+}
+
 void workerTask(void*) {
     // First periodic check is a full CHECK_INTERVAL_MS after boot, not
     // immediate - checkOTABootSafe() already covered "is there an update"
@@ -42,6 +78,7 @@ void workerTask(void*) {
             lastCheckMs = now;
             doOneCheck();
         }
+        maybeAutoInstall();
     }
 }
 
@@ -61,6 +98,22 @@ void handleStatusGet() {
         doc["availableVersion"] = nullptr;
     }
     doc["checking"] = inFlight;
+
+    // Nexus d2f116ae: lets the host show "will install tonight" instead of
+    // requiring a tap. autoInstall mirrors whether the night schedule is on
+    // at all (the gate maybeAutoInstall() actually checks) rather than the
+    // instant-by-instant inNightWindow(), so the host doesn't flip it
+    // on/off every poll as the clock crosses the window's edges.
+    doc["autoInstall"] = SleepManager::nightScheduleEnabled();
+    if (SleepManager::nightScheduleEnabled()) {
+        char windowBuf[12];
+        snprintf(windowBuf, sizeof(windowBuf), "%02u:00-%02u:00",
+            SleepManager::nightScheduleStartHour(), SleepManager::nightScheduleEndHour());
+        doc["nextWindow"] = windowBuf;
+    } else {
+        doc["nextWindow"] = nullptr;
+    }
+
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);

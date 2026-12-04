@@ -3,6 +3,7 @@
 #include "Hardware/ResetLog.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
+#include <atomic>
 
 /*
  * BadgePirates OTA updater
@@ -767,7 +768,26 @@ String OTA::checkForNewerVersion() {
 // CardApp's updateRowClickedHandler, which invalidates the screen right
 // after calling this). A successful install still restarts
 // unconditionally, same as every other OTA path in this file.
+// std::atomic, not a plain volatile bool - OtaWorker's unattended install
+// runs on core 0 while a tap or /ota-update's installUpdate() call can come
+// from core 1's loop(). A plain bool's check-then-set is two separate steps;
+// both cores can read it false before either writes true, letting both
+// proceed into otaDownloadVerifyAndFlash() and race the shared Update
+// object and this file's static download/scanner buffers (Codex P1 on
+// Nexus 10f4e073's night-auto-install port, flagged on the QACode_27-mirror
+// code before this ever shipped there either). compare_exchange_strong is
+// the atomic test-and-set this needs: exactly one caller's CAS succeeds and
+// claims the guard, no matter which core gets there first.
+static std::atomic<bool> otaInstallInProgress{false};
+
+bool OTA::installInProgress() { return otaInstallInProgress.load(); }
+
 void OTA::installUpdate(const String& toVersion) {
+    bool expected = false;
+    if (!otaInstallInProgress.compare_exchange_strong(expected, true)) {
+        Serial.println("[OTA] installUpdate() already running via another path - ignoring concurrent call");
+        return;
+    }
     indicate_updating(BADGE_VERSION, toVersion.c_str());
 
     Serial.println("[OTA] Update is downloading/installing...");
@@ -801,6 +821,9 @@ void OTA::installUpdate(const String& toVersion) {
         delay(2000);
         break;
     }
+    // Only reached on failure - the success case restarts above and never
+    // gets here.
+    otaInstallInProgress = false;
 }
 
 void OTA::checkOTASync()

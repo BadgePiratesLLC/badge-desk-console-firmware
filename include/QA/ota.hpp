@@ -119,6 +119,19 @@ class OTA{
         // that's the rollback) - so control never returns to the caller.
         static void installUpdate(const String& toVersion);
 
+        // True from the moment installUpdate() starts downloading until it
+        // either restarts (success) or gives up (failure) - covers every
+        // caller (on-device tap, /ota-update, OtaWorker's unattended
+        // night-window install), since they all share the same Update
+        // object and this file's static download/scanner buffers. A second
+        // concurrent installUpdate() call is a no-op while this is true
+        // (Nexus d2f116ae P1) rather than racing the first one's flashing
+        // state. Also lets console_main.cpp's loop() stop driving
+        // LVGL/AppManager while this raw-TFT progress screen owns the
+        // display (Nexus d2f116ae P2) - a tap waking the badge mid-install
+        // must not repaint over it.
+        static bool installInProgress();
+
         void checkForUpdates();
         bool isUpdateAvailable();
         void showUpdateScreen();  // UI handling function

@@ -42,18 +42,51 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 
 ### Known gap — NOT yet the release path
 As of this entry, `main` here is still **behind** the QACode_27 build
-that actually ships to the live console on several fronts beyond the
-anti-rollback marker that's now fixed: no night-mode OTA auto-install
-(Nexus d2f116ae), no `OtaWorker` concurrency guard
-(`OTA::installInProgress()`), and drift in `CardApp.cpp`, `OtaWorker.cpp`,
-`FeedClient.cpp`, `UsageServer.cpp`, `TouchLog.cpp`, `ActionClient.cpp`,
+that actually ships to the live console: drift in `FeedClient.cpp`,
+`UsageServer.cpp`, `TouchLog.cpp`, `ActionClient.cpp`,
 `HomeAssistantClient.cpp`, and `WiFiProvisioning.cpp` (diff-verified
-2026-12-03, QACode_27 `src/Console/` vs. this repo's). **Do not retire
-QACode_27's `env:desk_console` or point the live console's OTA channel
-at this repo until that gap is closed and verified** — doing so before
-feature parity would just repeat this ticket's own incident in reverse.
-Tracking this gap as a precondition is Nexus 10f4e073's explicit "pick
-ONE source of truth" ask; closing it is follow-up work, not done here.
+2026-12-03, QACode_27 `src/Console/` vs. this repo's — note some of these
+diffs go the OTHER way, e.g. this repo already has `ResetLog::ActionScope`
+tagging in `FeedClient.cpp`/`HomeAssistantClient.cpp` that QACode_27
+lacks, and QACode_27 has an `ActionClient::sendAdd()` this repo doesn't —
+this is a real two-way reconciliation, not a one-directional port).
+**Do not retire QACode_27's `env:desk_console` or point the live
+console's OTA channel at this repo until that gap is closed and
+verified** — doing so before feature parity would just repeat this
+ticket's own incident in reverse. Tracking this gap as a precondition is
+Nexus 10f4e073's explicit "pick ONE source of truth" ask; closing it is
+follow-up work, not done here.
+
+---
+
+## [2.5.5] — 2026-12-04
+
+### Added (Nexus 10f4e073 — single-source-of-truth investigation, continued)
+- **Night-mode OTA auto-install, ported from QACode_27 (`fc1e8f9`/PR #58,
+  Nexus d2f116ae).** `OtaWorker`'s background task now installs an
+  available update unattended when `SleepManager::inNightWindow()` is true
+  AND `SleepManager::isBacklightOff()` — the backlight-off check is what
+  guarantees this never fires while the screen is awake from a tap, since
+  a tap always clears it back to Awake first. Same signed
+  verify-then-`Update.end()` path the on-device tap and `/ota-update`
+  already use. `/ota-status` gains `autoInstall` (night schedule on/off)
+  and `nextWindow` (e.g. `"23:00-07:00"`, or `null`). `SleepManager`'s
+  previously-internal night-window check is now also exported as
+  `inNightWindow()` (internal implementation renamed `inNightWindowImpl()`
+  to make room), matching the equivalent split already live in QACode_27.
+- **`OtaWorker` concurrency guard + LVGL gate during a flash, ported from
+  QACode_27 (`877bee2`, Codex P1/P2 review on PR #58).** The unattended
+  night-window install, `/ota-update`, and the on-device tap all call
+  `OTA::installUpdate()`; it now refuses a concurrent call
+  (`OTA::installInProgress()`) instead of racing the shared `Update`
+  object and `ota.cpp`'s static download/scanner buffers. `console_main.cpp`'s
+  `loop()` also skips `lv_timer_handler()`/`AppManager::tick()` for the
+  duration of any install, so a tap waking the screen mid-download can't
+  repaint over `installUpdate()`'s raw-TFT progress screen.
+
+This closes two of the "Known gap" items from the `[Unreleased]` entry
+above (night-mode auto-install, `OtaWorker` concurrency guard) but NOT
+the rest — see that entry's updated list. Still not the release path.
 
 ---
 
