@@ -16,6 +16,14 @@ Card cards[MAX_CARDS];
 size_t cardCount = 0;
 uint32_t storeVersion = 0;
 
+// Nexus 121bf49f (codex follow-up): set whenever save() fails, cleared
+// only once a save() succeeds. Without this, a failed remove/clear left
+// NVS stale, but the very next unchanged HA/feed poll would hit
+// upsert()'s cardDataEqual() fast path and skip save() entirely —
+// nothing would ever retry the write, so the deleted card stayed in
+// flash and reappeared on reboot even after NVS space recovered.
+bool persistDirty = false;
+
 // Nexus de310768: upsert() used to only ever run on the UI task (every
 // writer — UsageServer's POST /cards, HomeAssistantClient's snapshot/tap
 // upserts — was the same single Arduino loopTask). Moving HA's network I/O
@@ -62,7 +70,19 @@ void copyStr(char* dst, size_t dstLen, const char* src) {
 // for on-device persistence rather than inventing SPIFFS/SD storage —
 // the card set is small (<=12 short cards), well inside NVS's practical
 // string-value size.
-void save() {
+//
+// Nexus 121bf49f: Preferences::putString() returns 0 (and only logs via
+// the framework's own log_e, nothing this module ever saw) on a failed
+// nvs_set_str/nvs_commit — e.g. ESP_ERR_NVS_NOT_ENOUGH_SPACE, which this
+// key is more likely to hit than most: every upsert() used to call this
+// unconditionally, including HomeAssistantClient's/FeedClient's ~25s
+// polls that usually change nothing but receivedAtMs. The in-memory store
+// stayed correct either way, which is why a remove right after looked
+// fine over the API — but a stale blob already sitting in NVS from a
+// failed write earlier is exactly what reappears on the next boot. One
+// retry absorbs a transient failure; the return value lets a caller like
+// remove() at least log loudly instead of failing silently.
+bool save() {
     JsonDocument doc;
     JsonArray arr = doc.to<JsonArray>();
     for (size_t i = 0; i < cardCount; i++) {
@@ -88,10 +108,49 @@ void save() {
     String out;
     serializeJson(doc, out);
 
-    Preferences prefs;
-    prefs.begin(kNamespace, false);
-    prefs.putString(kKeyCards, out);
-    prefs.end();
+    for (int attempt = 0; attempt < 2; attempt++) {
+        Preferences prefs;
+        if (!prefs.begin(kNamespace, false)) {
+            Serial.printf("[cards] save attempt %d: NVS begin() failed\n", attempt + 1);
+            continue;
+        }
+        size_t written = prefs.putString(kKeyCards, out);
+        prefs.end();
+        if (written == out.length()) return true;
+        Serial.printf("[cards] save attempt %d: NVS putString wrote %u/%u bytes\n",
+                      attempt + 1, (unsigned)written, (unsigned)out.length());
+    }
+    Serial.printf("[cards] save FAILED after retry - %u card(s) only held in memory, will not survive a reboot\n",
+                  (unsigned)cardCount);
+    return false;
+}
+
+// receivedAtMs is the one field begin() always throws away on reload (see
+// its own comment below) and the one field every periodic resync bumps
+// whether or not anything a user can see changed. Comparing everything
+// else first means a resync that landed no real change skips the NVS
+// write that would otherwise happen on every single poll, 24/7 — the
+// biggest source of write pressure on this key, and (Nexus 121bf49f)
+// exactly the kind of pressure that pushes a commit into
+// ESP_ERR_NVS_NOT_ENOUGH_SPACE and silently drops a real change, like a
+// remove, that lands right after.
+bool cardDataEqual(const Card& a, const Card& b) {
+    return strcmp(a.id, b.id) == 0 &&
+           strcmp(a.title, b.title) == 0 &&
+           strcmp(a.value, b.value) == 0 &&
+           strcmp(a.unit, b.unit) == 0 &&
+           strcmp(a.subtitle, b.subtitle) == 0 &&
+           strcmp(a.editLabel, b.editLabel) == 0 &&
+           strcmp(a.editValue, b.editValue) == 0 &&
+           a.state == b.state &&
+           a.type == b.type &&
+           a.icon == b.icon &&
+           a.color == b.color &&
+           a.trendCount == b.trendCount &&
+           memcmp(a.trend, b.trend, sizeof(float) * a.trendCount) == 0 &&
+           a.updatedAt == b.updatedAt &&
+           a.ttlSeconds == b.ttlSeconds &&
+           a.order == b.order;
 }
 } // namespace
 
@@ -219,11 +278,13 @@ size_t pickEvictionIndex() {
 bool upsert(const Card& card) {
     bool evicted = false;
     char evictedId[Card::ID_LEN] = "";
+    bool needsSave = true;
 
     portENTER_CRITICAL(&storeLock);
     bool replaced = false;
     for (size_t i = 0; i < cardCount; i++) {
         if (strcmp(cards[i].id, card.id) == 0) {
+            needsSave = !cardDataEqual(cards[i], card);
             cards[i] = card;
             replaced = true;
             break;
@@ -246,22 +307,44 @@ bool upsert(const Card& card) {
         Serial.printf("[cards] store full (%u/%u) - evicting id=%s to make room for id=%s\n",
                        (unsigned)MAX_CARDS, (unsigned)MAX_CARDS, evictedId, card.id);
     }
-    save();
+    if (needsSave || persistDirty) {
+        if (save()) {
+            persistDirty = false;
+        } else {
+            persistDirty = true;
+            Serial.printf("[cards] upsert id=%s persist FAILED - in memory only, may revert on reboot\n", card.id);
+        }
+    }
     return true;
 }
 
+// Nexus 121bf49f: this array shift used to run outside storeLock while
+// upsert() (callable from ActionWorker's task at the same time as this
+// runs from the HTTP/UI task — see the top-of-file note on storeLock)
+// held it for the equivalent mutation. A remove racing a concurrent
+// upsert scan could hand it a torn cards[]/cardCount pair.
 bool remove(const char* id) {
     if (!id) return false;
+    bool found = false;
+    portENTER_CRITICAL(&storeLock);
     for (size_t i = 0; i < cardCount; i++) {
         if (strcmp(cards[i].id, id) == 0) {
             for (size_t j = i; j + 1 < cardCount; j++) cards[j] = cards[j + 1];
             cardCount--;
             storeVersion++;
-            save();
-            return true;
+            found = true;
+            break;
         }
     }
-    return false;
+    portEXIT_CRITICAL(&storeLock);
+    if (!found) return false;
+    if (save()) {
+        persistDirty = false;
+    } else {
+        persistDirty = true;
+        Serial.printf("[cards] remove id=%s persist FAILED - may reappear after reboot\n", id);
+    }
+    return true;
 }
 
 // Nexus 4c522109 section C (factory reset). Drops every card, bumps
@@ -272,7 +355,12 @@ void clear() {
     cardCount = 0;
     storeVersion++;
     portEXIT_CRITICAL(&storeLock);
-    save();
+    if (save()) {
+        persistDirty = false;
+    } else {
+        persistDirty = true;
+        Serial.printf("[cards] clear() persist FAILED - cards may reappear after reboot\n");
+    }
 }
 
 size_t count() { return cardCount; }
