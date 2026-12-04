@@ -89,4 +89,15 @@ bool nightScheduleEnabled();
 uint8_t nightScheduleStartHour();
 uint8_t nightScheduleEndHour();
 
+// True right now, by wall clock, iff mode() == Schedule and the synced
+// local hour falls inside [startHour24, endHour24) (wrapping midnight).
+// Independent of backlight state — a tap can hold the screen briefly
+// awake (see noteActivity()'s night-override) while this still reports
+// true. False if mode() != Schedule or the clock hasn't synced yet
+// (Nexus d2f116ae: OtaWorker's unattended-install gate needs this signal
+// rather than reaching into isBacklightOff() alone, since a manual
+// nighttime tap must not look like "still in the window, go ahead and
+// flash").
+bool inNightWindow();
+
 } // namespace SleepManager

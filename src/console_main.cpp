@@ -467,17 +467,31 @@ void loop() {
     // crashed code itself never gets a chance to call ResetLog::record().
     ResetLog::noteAlive();
 
-    lv_timer_handler();
-    SleepManager::tick();
-    // Nexus 5532d64a: once the backlight is fully off, nobody can see the
-    // screen — skip AppManager::tick() (card refresh, animations, the
-    // header clock) so there's nothing left running but touch detection
-    // (still serviced by lv_timer_handler() above) and the HTTP server
-    // below. Wi-Fi/HA/feed traffic lives on ActionWorker's/
-    // HomeAssistantClient's own tasks, untouched by this — CardStore keeps
-    // getting fresher the whole time the screen is dark.
-    if (!SleepManager::isBacklightOff()) {
-        AppManager::tick();
+    // Nexus d2f116ae P2: OTA::installUpdate() draws straight to the raw
+    // TFT from whichever task is running it (OtaWorker's unattended
+    // install is on a different core than this loop). LVGL has no idea
+    // that's happening, so letting lv_timer_handler()/AppManager::tick()
+    // keep driving it here — e.g. because a tap woke the screen mid-
+    // download — would repaint over the OTA progress screen and fight it
+    // for the same display. Skip both entirely for as long as an install
+    // (any caller — tap, /ota-update, or the night-window auto-install) is
+    // actually flashing; touch detection briefly not being serviced for
+    // that window is the same tradeoff a human-watched tap-to-update
+    // already makes on this exact path.
+    if (!OTA::installInProgress()) {
+        lv_timer_handler();
+        SleepManager::tick();
+        // Nexus 5532d64a: once the backlight is fully off, nobody can see
+        // the screen — skip AppManager::tick() (card refresh, animations,
+        // the header clock) so there's nothing left running but touch
+        // detection (still serviced by lv_timer_handler() above) and the
+        // HTTP server below. Wi-Fi/HA/feed traffic lives on
+        // ActionWorker's/HomeAssistantClient's own tasks, untouched by
+        // this — CardStore keeps getting fresher the whole time the
+        // screen is dark.
+        if (!SleepManager::isBacklightOff()) {
+            AppManager::tick();
+        }
     }
     UsageServer::handleClient();
     WiFiChangeManager::tick(); // Nexus 4c522109 — non-blocking, see its own header comment

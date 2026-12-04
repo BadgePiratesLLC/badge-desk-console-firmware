@@ -767,7 +767,16 @@ String OTA::checkForNewerVersion() {
 // CardApp's updateRowClickedHandler, which invalidates the screen right
 // after calling this). A successful install still restarts
 // unconditionally, same as every other OTA path in this file.
+static volatile bool otaInstallInProgress = false;
+
+bool OTA::installInProgress() { return otaInstallInProgress; }
+
 void OTA::installUpdate(const String& toVersion) {
+    if (otaInstallInProgress) {
+        Serial.println("[OTA] installUpdate() already running via another path - ignoring concurrent call");
+        return;
+    }
+    otaInstallInProgress = true;
     indicate_updating(BADGE_VERSION, toVersion.c_str());
 
     Serial.println("[OTA] Update is downloading/installing...");
@@ -801,6 +810,9 @@ void OTA::installUpdate(const String& toVersion) {
         delay(2000);
         break;
     }
+    // Only reached on failure - the success case restarts above and never
+    // gets here.
+    otaInstallInProgress = false;
 }
 
 void OTA::checkOTASync()

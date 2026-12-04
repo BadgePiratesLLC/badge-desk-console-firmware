@@ -15,7 +15,9 @@
 // check/apply update now endpoint, token-gated like /cards") doesn't need
 // physical access to the badge:
 //   GET  /ota-status — {"currentVersion","availableVersion" (or null),
-//                       "checking"}.
+//                       "checking","autoInstall" (night-schedule on/off),
+//                       "nextWindow" (e.g. "23:00-07:00", or null if
+//                       autoInstall is false)}.
 //   POST /ota-check  — kicks off an out-of-cycle check; non-blocking,
 //                       poll /ota-status afterward for the result.
 //   POST /ota-update — installs the version /ota-status last reported as

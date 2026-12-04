@@ -53,7 +53,7 @@ uint8_t snapToValidTimeout(uint8_t minutes) {
     return best;
 }
 
-bool inNightWindow() {
+bool inNightWindowImpl() {
     if (currentMode != Mode::Schedule || nightStartH == nightEndH) return false;
     int hour;
     // Clock not synced yet: never force the screen off on a bogus
@@ -203,7 +203,7 @@ void tick() {
         // the schedule means "dark during these hours," not "dark until
         // someone taps it." An idle-timeout sleep (offDueToNight == false)
         // is unaffected and still waits for a tap.
-        if (offDueToNight && !inNightWindow()) {
+        if (offDueToNight && !inNightWindowImpl()) {
             offDueToNight = false;
             state = State::Awake;
             lastActivityMs = now;
@@ -225,7 +225,7 @@ void tick() {
     if (currentMode == Mode::AlwaysOn) return;
 
     if (currentMode == Mode::Schedule) {
-        bool night = inNightWindow();
+        bool night = inNightWindowImpl();
         bool nightOverrideActive = night && nightOverrideUntilMs != 0;
 
         if (nightOverrideActive) {
@@ -276,7 +276,7 @@ void noteActivity() {
         offDueToNight = false;
         Backlight_Module::setPercent(brightnessPct);
         uint32_t wakeMs = idleTimeoutMin > 0 ? (uint32_t)idleTimeoutMin * 60000UL : kNightWakeMs;
-        nightOverrideUntilMs = inNightWindow() ? now + wakeMs : 0;
+        nightOverrideUntilMs = inNightWindowImpl() ? now + wakeMs : 0;
     }
 }
 
@@ -367,5 +367,7 @@ void setNightSchedule(bool enabled, uint8_t startHour24, uint8_t endHour24) {
 bool nightScheduleEnabled() { return nightEnabled; }
 uint8_t nightScheduleStartHour() { return nightStartH; }
 uint8_t nightScheduleEndHour() { return nightEndH; }
+
+bool inNightWindow() { return inNightWindowImpl(); }
 
 } // namespace SleepManager
