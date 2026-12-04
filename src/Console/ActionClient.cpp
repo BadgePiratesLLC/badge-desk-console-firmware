@@ -127,4 +127,10 @@ bool sendMove(const char* bodyJson, int* statusOut) {
     return code >= 200 && code < 300;
 }
 
+bool sendAdd(const char* bodyJson, int* statusOut) {
+    int code = bodyJson ? postToHost("add", "/add", bodyJson) : 0;
+    if (statusOut) *statusOut = code;
+    return code >= 200 && code < 300;
+}
+
 } // namespace ActionClient

@@ -22,6 +22,7 @@
 #include "Hardware/WiFi_Module.h"
 #include "Hardware/BadgeVersion.h"
 #include "Hardware/ResetLog.h"
+#include "Console/BootSplash.h"
 #include "Console/WiFiProvisioning.h"
 #include "Console/AppManager.h"
 #include "Console/UsageServer.h"
@@ -76,92 +77,54 @@ static void console_mute_benign_psram_log() {
     }
 }
 
-// Boot splash — Nexus f43f153a. Raw TFT_eSPI draws, same technique
-// src/QA/ota.cpp's indicate_*() screens already use, so this paints through
-// the shared `tft` instance (Hardware/Screen_Module.h) during setup(),
-// before LVGL's own flush loop (loop()'s lv_timer_handler()) ever runs.
-// Before this, setup() drew nothing until AppManager::init()'s LVGL tree
-// got its first flush — Wi-Fi connect plus the OTA check, several seconds —
-// during which the panel showed raw post-reset GRAM content, which reads as
-// a plain white screen.
+// Boot splash — Nexus f43f153a, redrawn as real ASCII/ANSI art for Nexus
+// b6278d97 (Kevin on the f43f153a splash: "I wanted it to look like ascii
+// art.. not quite there yet"; round 2: "2!! .. that is it.. perfect ..
+// lets go with 2" — the DOS-style figlet "BP LABS" design). Raw TFT_eSPI
+// draws, same technique src/QA/ota.cpp's indicate_*() screens already use,
+// so this paints through the shared `tft` instance (Hardware/Screen_Module.h)
+// during setup(), before LVGL's own flush loop (loop()'s lv_timer_handler())
+// ever runs. Before this, setup() drew nothing until AppManager::init()'s
+// LVGL tree got its first flush — Wi-Fi connect plus the OTA check, several
+// seconds — during which the panel showed raw post-reset GRAM content,
+// which reads as a plain white screen.
+//
+// The actual drawing lives in include/Console/BootSplash.h (ported from
+// QACode_27, Nexus 10f4e073 — this repo's own splash, pre-port, was the
+// older f43f153a block-glyph design and never got Kevin's b6278d97
+// revision; porting it here keeps the boot screen identical to what's
+// live today instead of regressing to a design Kevin already replaced).
+//
+// bootSplashLogTick() is the typewriter-reveal piece: the status line types
+// out each real boot step as it happens, with zero added boot time, which
+// only works if the reveal gets to advance WHILE a slow step is still
+// blocking setup(). WiFiProvisioning.cpp's tryConnect() retry loop calls it
+// on every 250ms tick for exactly this reason — never add a new delay()
+// anywhere to do this.
 namespace {
 
-constexpr uint32_t SPLASH_GROUND_HEX = 0x121417; // same LCD_GROUND the app chrome uses
-constexpr uint32_t SPLASH_ACCENT_HEX = 0x2F81F7; // same LCD_ACCENT
-constexpr uint32_t SPLASH_INK_HEX    = 0xE9ECEF; // same LCD_INK
-
-uint16_t splashRgb(uint32_t hex) {
-    return tft.color565((hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF);
-}
-
-// Column-major 5x7 bitmaps, copied by value from TFT_eSPI's own
-// Fonts/glcdfont.c (the GLCD font this build already links in via
-// LOAD_GLCD — see platformio.ini). Reusing the real font's bit patterns
-// means the logo is pixel-accurate to the letterforms already on the
-// badge, not a hand-guessed approximation, and renders each letter as a
-// grid of filled blocks (scaled way up) rather than drawn strokes — CP437
-// block-art style, in brand colors, built only from the letters this one
-// wordmark needs.
-struct Glyph5x7 { uint8_t col[5]; };
-const Glyph5x7 GLYPH_B{{0x7F, 0x49, 0x49, 0x49, 0x36}};
-const Glyph5x7 GLYPH_P{{0x7F, 0x09, 0x09, 0x09, 0x06}};
-const Glyph5x7 GLYPH_L{{0x7F, 0x40, 0x40, 0x40, 0x40}};
-const Glyph5x7 GLYPH_A{{0x7C, 0x12, 0x11, 0x12, 0x7C}};
-const Glyph5x7 GLYPH_S{{0x26, 0x49, 0x49, 0x49, 0x32}};
-const Glyph5x7* const BPLABS_LOGO[] = { &GLYPH_B, &GLYPH_P, &GLYPH_L, &GLYPH_A, &GLYPH_B, &GLYPH_S };
-constexpr size_t BPLABS_LOGO_LEN = sizeof(BPLABS_LOGO) / sizeof(BPLABS_LOGO[0]);
-constexpr int LOGO_SCALE = 6; // px per font "pixel"
-constexpr int LOGO_GLYPH_W = 5 * LOGO_SCALE + LOGO_SCALE; // glyph + 1-pixel gap
-
-void drawBlockGlyph(int x, int y, const Glyph5x7& g, uint16_t color) {
-    for (int col = 0; col < 5; col++) {
-        for (int row = 0; row < 7; row++) {
-            if (g.col[col] & (1 << row)) {
-                tft.fillRect(x + col * LOGO_SCALE, y + row * LOGO_SCALE, LOGO_SCALE, LOGO_SCALE, color);
-            }
-        }
-    }
-}
-
-int splashStatusY = 0;
-
-// Draws the logo, product name and version ONCE. Call bootSplashStatus()
-// after this for the stage line that changes through boot — it repaints
-// only its own band so it never redraws (and never flickers) the logo.
 void bootSplashDraw() {
-    tft.fillScreen(splashRgb(SPLASH_GROUND_HEX));
-
-    const int logoW = LOGO_GLYPH_W * (int)BPLABS_LOGO_LEN - LOGO_SCALE;
-    int x = (tft.width() - logoW) / 2;
-    const int logoY = 16;
-    for (size_t i = 0; i < BPLABS_LOGO_LEN; i++) {
-        drawBlockGlyph(x, logoY, *BPLABS_LOGO[i], splashRgb(SPLASH_ACCENT_HEX));
-        x += LOGO_GLYPH_W;
-    }
-
-    tft.setTextDatum(TC_DATUM);
-    tft.setTextColor(splashRgb(SPLASH_INK_HEX), splashRgb(SPLASH_GROUND_HEX));
-    tft.setTextSize(2);
-    tft.drawString("Badge Desk Console", tft.width() / 2, logoY + 7 * LOGO_SCALE + 12);
-
-    tft.setTextSize(1);
-    char verBuf[24];
-    snprintf(verBuf, sizeof(verBuf), "v%s", BADGE_VERSION);
-    tft.drawString(verBuf, tft.width() / 2, logoY + 7 * LOGO_SCALE + 36);
-
-    splashStatusY = tft.height() - 20;
-    tft.drawFastHLine(10, splashStatusY - 8, tft.width() - 20, splashRgb(0x2A2E35));
+    BootSplash::draw(tft, "Badge Desk Console", BADGE_VERSION);
 }
 
-void bootSplashStatus(const char* msg) {
-    tft.fillRect(0, splashStatusY, tft.width(), 16, splashRgb(SPLASH_GROUND_HEX));
-    tft.setTextDatum(TC_DATUM);
-    tft.setTextSize(1);
-    tft.setTextColor(splashRgb(SPLASH_INK_HEX), splashRgb(SPLASH_GROUND_HEX));
-    tft.drawString(msg, tft.width() / 2, splashStatusY);
+void bootSplashLogStart(const char* text, BootSplash::Log::Level level = BootSplash::Log::Level::Info) {
+    BootSplash::Log::start(millis(), text, level);
+    BootSplash::Log::render(tft, millis());
+}
+
+void bootSplashLogResult(const char* suffix, BootSplash::Log::Level level = BootSplash::Log::Level::Info) {
+    BootSplash::Log::appendResult(suffix, level);
+    BootSplash::Log::render(tft, millis());
 }
 
 } // namespace
+
+// Exposed (not static) so WiFiProvisioning.cpp can call it from inside its
+// own blocking retry loop without a new header dependency on all of
+// BootSplash.h — see the comment above.
+void bootSplashLogTick() {
+    BootSplash::Log::render(tft, millis());
+}
 
 // Nexus 5532d64a: true for the remainder of a physical touch that started
 // while the badge was asleep (dimmed or fully off). That first tap's whole
@@ -277,7 +240,10 @@ void setup() {
     // of Wi-Fi connect + OTA check that used to run with nothing drawn.
     digitalWrite(TFT_BL, LOW);
     bootSplashDraw();
-    bootSplashStatus("Starting");
+    // The display is the thing that just finished drawing the line below —
+    // "ok" here isn't canned, it's simply true by the time this call runs.
+    bootSplashLogStart("> display ...");
+    bootSplashLogResult(" ok");
     digitalWrite(TFT_BL, HIGH);
 
     Wire.begin(TOUCH_I2C_SDA, TOUCH_I2C_SCL);
@@ -328,8 +294,17 @@ void setup() {
     // heap 0/0 free/min)" entry this round's instrumentation exists to pin
     // down next time it happens.
     ResetLog::markBootPhase("boot:wifi");
-    bootSplashStatus("Connecting to Wi-Fi");
+    bootSplashLogStart("> wifi ...");
     WiFiProvisioning::begin();
+    // begin() only ever returns once station mode is actually connected
+    // (see its header comment), so getConnectedWiFiSSID()/getWiFiIPAddress()
+    // are safe to read here — Nexus b6278d97's typed-log add-on.
+    {
+        char wifiResult[56]; // SSID can be up to 32 chars + " " + a dotted IPv4 + margin
+        snprintf(wifiResult, sizeof(wifiResult), " %s %s", getConnectedWiFiSSID().c_str(),
+                  getWiFiIPAddress().c_str());
+        bootSplashLogResult(wifiResult);
+    }
 
     // Nexus 453b2f9b (RELEASE BLOCKER): must come right after the first
     // successful connect — begin() arms the task watchdog on THIS task
@@ -361,8 +336,13 @@ void setup() {
     // download) logs and falls through so the app still boots. It also has
     // its own independent boot-loop guard in case something else goes wrong.
     ResetLog::markBootPhase("boot:ota");
-    bootSplashStatus("Checking for updates");
+    bootSplashLogStart("> ota check ...");
     OTA::checkOTABootSafe();
+    {
+        char otaResult[48];
+        snprintf(otaResult, sizeof(otaResult), " %s", OTA::otaStatusLine().c_str());
+        bootSplashLogResult(otaResult);
+    }
 
     UsageServer::begin(80);
     AgentStatusServer::begin();
@@ -383,7 +363,11 @@ void setup() {
     // just means no .local name this boot — the plain IP (shown on the
     // badge's own screen) still works, so this is never worth blocking or
     // rebooting over.
-    Mdns::begin();
+    bootSplashLogStart("> mdns ...");
+    {
+        bool mdnsOk = Mdns::begin();
+        bootSplashLogResult(mdnsOk ? " ok" : " FAIL", mdnsOk ? BootSplash::Log::Level::Info : BootSplash::Log::Level::Fail);
+    }
 
     // HA direct (Nexus 06dd5936 STEP 2 item 1). Registers POST /ha-config
     // on UsageServer's shared listener and, if a host/token are already
@@ -439,7 +423,7 @@ void setup() {
     // just set.
     SleepManager::begin(TFT_BL);
 
-    bootSplashStatus("Ready");
+    bootSplashLogStart("> ready");
 
     ResetLog::markBootPhase("boot:ui-init");
     lv_obj_t* root = lv_screen_active();
