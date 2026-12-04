@@ -23,6 +23,40 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 
 ---
 
+## [Unreleased]
+
+### Added (Nexus 10f4e073 — single-source-of-truth investigation)
+- **Anti-rollback marker, ported from QACode_27 (`bdd810e2`).** Every
+  `main`-line release here lacked the embedded `BPOTA-VERS-MARK` build
+  marker and the version check in `otaDownloadVerifyAndFlash()` that
+  refuses to activate a genuinely-signed-but-older image. That gap is
+  *why* this repo has never actually shipped to the live console despite
+  three attempts (2.5.3 split-repo stage, 2.5.4 TLS stage, now the screen
+  mode picker in PR #4/`ce501005`): without the marker, any image this
+  repo publishes under `DESK-N16R2` would be refused by a console already
+  running a QACode_27 build that has it, and conversely a console that
+  somehow booted an un-marked image from here would have no downgrade
+  protection at all. Closing this is a precondition for this repo ever
+  becoming the real OTA source for `s3://bpotaupdates/DESK-N16R2/`, not a
+  one-off bug fix — see the status note below.
+
+### Known gap — NOT yet the release path
+As of this entry, `main` here is still **behind** the QACode_27 build
+that actually ships to the live console on several fronts beyond the
+anti-rollback marker that's now fixed: no night-mode OTA auto-install
+(Nexus d2f116ae), no `OtaWorker` concurrency guard
+(`OTA::installInProgress()`), and drift in `CardApp.cpp`, `OtaWorker.cpp`,
+`FeedClient.cpp`, `UsageServer.cpp`, `TouchLog.cpp`, `ActionClient.cpp`,
+`HomeAssistantClient.cpp`, and `WiFiProvisioning.cpp` (diff-verified
+2026-12-03, QACode_27 `src/Console/` vs. this repo's). **Do not retire
+QACode_27's `env:desk_console` or point the live console's OTA channel
+at this repo until that gap is closed and verified** — doing so before
+feature parity would just repeat this ticket's own incident in reverse.
+Tracking this gap as a precondition is Nexus 10f4e073's explicit "pick
+ONE source of truth" ask; closing it is follow-up work, not done here.
+
+---
+
 ## [2.5.4] — 2026-12-03
 
 **Not yet tagged/published — see the note below.** `BADGE_VERSION` was
