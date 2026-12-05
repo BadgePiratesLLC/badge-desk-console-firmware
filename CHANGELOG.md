@@ -25,25 +25,6 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 
 ## [Unreleased]
 
-### Fixed (Nexus 281ee5a2 — Gilfoyle hardware verify, 2026-12-05)
-- **`/layout` 501'd on every OTA-only console.** The layout editor page
-  was served only from the spiffs partition, written only by
-  `pio run -e desk_console -t uploadfs` over USB. OTA writes app0/app1
-  and never touches spiffs, so every console a buyer owns — none have a
-  USB cable — got a permanent 501. Fixed by embedding
-  `assets/layout_html.gz` straight into the app image
-  (`board_build.embed_files`) so the page ships with the normal OTA
-  push. `data/layout.html` + `uploadfs` remain as an optional USB
-  override for dev boards.
-- **The "+ Add" sheet never reached this repo's page.** `/tile-add`'s
-  backend (`ActionClient::sendAdd`, `handleTileAddPost`) landed here in
-  `e08db63`, but `data/layout.html` was still the pre-slice-4 copy —
-  empty slots showed "coming in a later update" instead of opening the
-  add sheet. Ported the current page from QACode_27 (stocks + world
-  clock add types, the only two plugins this host build supports an add
-  for today).
-- `BADGE_VERSION` 2.5.7 -> 2.5.8.
-
 ### Added (Nexus 10f4e073 — single-source-of-truth investigation)
 - **Anti-rollback marker, ported from QACode_27 (`bdd810e2`).** Every
   `main`-line release here lacked the embedded `BPOTA-VERS-MARK` build
@@ -69,6 +50,28 @@ LVGL hook in `console_main.cpp` — nothing in normal buyer-facing behavior
 calls or depends on it. Deferred as follow-up rather than blocking this
 release; `/touch-log` still works here, it just won't report a
 `lastWakeDetectedMs` field until this is ported.
+
+---
+
+## [2.5.8] — 2026-12-05
+
+### Fixed (Nexus 281ee5a2 — Gilfoyle hardware verify, 2026-12-05)
+- **`/layout` 501'd on every OTA-only console.** The layout editor page
+  was served only from the spiffs partition, written only by
+  `pio run -e desk_console -t uploadfs` over USB. OTA writes app0/app1
+  and never touches spiffs, so every console a buyer owns — none have a
+  USB cable — got a permanent 501. Fixed by embedding
+  `assets/layout_html.gz` straight into the app image
+  (`board_build.embed_files`) so the page ships with the normal OTA
+  push. `data/layout.html` + `uploadfs` remain as an optional USB
+  override for dev boards.
+- **The "+ Add" sheet never reached this repo's page.** `/tile-add`'s
+  backend (`ActionClient::sendAdd`, `handleTileAddPost`) landed here in
+  `e08db63`, but `data/layout.html` was still the pre-slice-4 copy —
+  empty slots showed "coming in a later update" instead of opening the
+  add sheet. Ported the current page from QACode_27 (stocks + world
+  clock add types, the only two plugins this host build supports an add
+  for today).
 
 ---
 
