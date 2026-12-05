@@ -67,13 +67,15 @@
   .btn{flex:1;text-align:center;border-radius:10px;padding:12px;font-weight:700;font-size:15px;border:none;cursor:pointer;}
   .btn-primary{background:var(--green);color:#fff;}
   .btn-danger-outline{background:#fff;color:var(--red);border:1.5px solid var(--red);}
+  .btn-neutral-outline{background:#fff;color:var(--muted);border:1.5px solid var(--border);}
+  .field-row select{width:100%;padding:11px 12px;border:1.5px solid var(--border);border-radius:10px;font-size:15px;margin-top:6px;background:#fff;}
   .sheet-error{color:var(--red);font-size:12.5px;margin-top:10px;text-align:center;}
 </style>
 </head>
 <body>
 <div class="page">
   <div class="topbar"><h1>Card layout</h1></div>
-  <p class="subtitle">Tap a tile to rename, recolor, or delete it. Press and drag a tile to move it. "+ Add" comes in a later update.</p>
+  <p class="subtitle">Tap a tile to rename, recolor, or delete it. Press and drag a tile to move it. Tap an empty slot to add a stock or world-clock tile.</p>
 
   <div class="console-frame">
     <div class="console-label" id="pageLabel">PAGE 1 OF 1 &middot; LIVE</div>
@@ -110,6 +112,37 @@
     <div class="sheet-actions">
       <div class="btn btn-danger-outline" id="sheetDeleteBtn">Delete tile</div>
       <div class="btn btn-primary" id="sheetDoneBtn">Done</div>
+    </div>
+  </div>
+</div>
+
+<!-- Nexus 281ee5a2 slice 4: "+ Add" empty-slot sheet. Only feed types this
+     host build actually supports an add for are listed here — the badge
+     has no way to know which plugins a given host has loaded, so the
+     list is this slice's two (stocks, worldclock); a host that rejects
+     an unsupported pluginId still surfaces that as a normal sheet error. -->
+<div class="sheet-backdrop" id="addSheetBackdrop">
+  <div class="sheet">
+    <div class="sheet-handle"></div>
+    <div class="sheet-title-row">
+      <div class="sheet-title">Add tile</div>
+      <span class="pill" id="addSheetSlotPill"></span>
+    </div>
+    <div class="field-row">
+      <label>Tile type</label>
+      <select id="addTypeSelect">
+        <option value="stocks">Stock symbol</option>
+        <option value="worldclock">World clock city</option>
+      </select>
+    </div>
+    <div class="field-row">
+      <label id="addValueLabel">Ticker symbol</label>
+      <input type="text" id="addValueInput" placeholder="e.g. AAPL">
+    </div>
+    <p class="sheet-error" id="addSheetError" style="display:none;"></p>
+    <div class="sheet-actions">
+      <div class="btn btn-neutral-outline" id="addCancelBtn">Cancel</div>
+      <div class="btn btn-primary" id="addSheetDoneBtn">Add</div>
     </div>
   </div>
 </div>
@@ -196,8 +229,8 @@
       slot.dataset.gi = String(gi);
       if (!c) {
         slot.className = 'slot slot-empty';
-        slot.innerHTML = '<span class="empty-label">empty</span>';
-        slot.addEventListener('click', () => { if (!justDragged) showToast("Adding tiles isn't available yet — coming in a later update."); });
+        slot.innerHTML = '<span class="empty-label">+ Add</span>';
+        slot.addEventListener('click', () => { if (!justDragged) openAddSheet(gi, page + 1, i + 1); });
         grid.appendChild(slot);
         attachDropTarget(slot, gi);
         continue;
@@ -525,6 +558,78 @@
       poll();
     } catch (e) {
       sheetError("Couldn't delete: " + e.message);
+    }
+  });
+
+  // Nexus 281ee5a2 slice 4: the "+ Add" empty-slot sheet. addSlotGi is
+  // tracked only for a future "insert at this exact slot" refinement —
+  // today the host just appends the new tile at the end (same as the
+  // Feeds page's own "+ Add another symbol"), same relay shape as the
+  // edit sheet's postTileEdit above.
+  const ADD_TYPES = {
+    stocks: { label: 'Ticker symbol', placeholder: 'e.g. AAPL' },
+    worldclock: { label: 'City', placeholder: 'e.g. Tokyo' },
+  };
+  let addSlotGi = null;
+
+  function updateAddValueLabel() {
+    const meta = ADD_TYPES[document.getElementById('addTypeSelect').value];
+    document.getElementById('addValueLabel').textContent = meta.label;
+    document.getElementById('addValueInput').placeholder = meta.placeholder;
+  }
+
+  function openAddSheet(gi, pageNum, slotNum) {
+    if (cards.length >= 12) {
+      showToast('12 of 12 tiles used — remove one first.');
+      return;
+    }
+    addSlotGi = gi;
+    document.getElementById('addSheetSlotPill').textContent = `Slot: Page ${pageNum}, ${slotNum}`;
+    document.getElementById('addSheetError').style.display = 'none';
+    document.getElementById('addValueInput').value = '';
+    updateAddValueLabel();
+    document.getElementById('addSheetBackdrop').classList.add('open');
+  }
+
+  function closeAddSheet() {
+    document.getElementById('addSheetBackdrop').classList.remove('open');
+    addSlotGi = null;
+  }
+
+  function addSheetError(msg) {
+    const e = document.getElementById('addSheetError');
+    e.textContent = msg;
+    e.style.display = '';
+  }
+
+  async function postTileAdd(body) {
+    const res = await fetch('/tile-add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text().catch(() => '');
+    if (!res.ok) throw new Error(text || `HTTP ${res.status}`);
+  }
+
+  document.getElementById('addTypeSelect').addEventListener('change', updateAddValueLabel);
+
+  document.getElementById('addSheetBackdrop').addEventListener('click', (e) => {
+    if (e.target.id === 'addSheetBackdrop') closeAddSheet();
+  });
+
+  document.getElementById('addCancelBtn').addEventListener('click', closeAddSheet);
+
+  document.getElementById('addSheetDoneBtn').addEventListener('click', async () => {
+    const pluginId = document.getElementById('addTypeSelect').value;
+    const value = document.getElementById('addValueInput').value.trim();
+    if (!value) { addSheetError('Enter a value.'); return; }
+    try {
+      await postTileAdd({ pluginId, value });
+      closeAddSheet();
+      poll();
+    } catch (e) {
+      addSheetError("Couldn't add: " + e.message);
     }
   });
 
