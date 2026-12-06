@@ -16,7 +16,45 @@ on:
       - 'v*'
 
 jobs:
+  # OTA publish preflight (agent-repo Nexus 1768e359, incident cd67e722). On
+  # 11-30, DESK-N16R2 2.4.8 was published while the desk console ran 2.4.5;
+  # 2.4.5-2.4.8 cannot take an OTA (NetWatchdog TWDT panics mid-download,
+  # 608d1576) and it boot-looped until hand-flashed over USB.
+  #
+  # Before anything is built or published, GET every unit the CMDB (Cortex
+  # assets) knows on this line and REFUSE if one runs a version inside the
+  # checked-in no-OTA ranges (agent-repo ops/ota/no_ota_ranges.json). An
+  # unreachable unit is a WARN (annotated), never a silent pass. The script and
+  # ranges come from the runner host's agent-repo clone; missing => fail closed.
+  # A tag push has no override input: to publish past a refusal, use QACode_27's
+  # dispatch (no_ota_override=<ticket>) or agent-repo ota_publish.mjs
+  # --override-no-ota <ticket>.
+  preflight:
+    runs-on: [self-hosted, localllm]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Resolve OTA line + version
+        id: manifest
+        run: python write_version.py desk_console
+
+      - name: No-OTA preflight
+        env:
+          CODE_NAME: ${{ steps.manifest.outputs.code_name }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          set -euo pipefail
+          PF="$HOME/Code/agent-repo/ops/ota/publish_preflight.mjs"
+          if [ ! -f "$PF" ]; then
+            echo "::error::$PF missing on the runner host -- refusing to publish without the no-OTA preflight"
+            exit 1
+          fi
+          echo "agent-repo @ $(git -C "$HOME/Code/agent-repo" log -1 --format='%h %cd' --date=iso)"
+          node "$PF" --line "$CODE_NAME" --target-version "$VERSION" --github-summary
+
   build-and-publish:
+    needs: preflight
     # Self-hosted macOS runner on localllm, same as QACode_27 (this repo's
     # firmware lines originally lived there before the split, Nexus 1d01c372).
     runs-on: [self-hosted, localllm]

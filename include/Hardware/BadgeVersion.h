@@ -10,7 +10,7 @@
 //
 // Bumping this is step 1 of the release process in CHANGELOG.md. Publishing
 // happens on a git tag, not on merge.
-#define BADGE_VERSION "2.5.1"
+#define BADGE_VERSION "2.5.9"
 
 // ⚠ LOAD-BEARING. This is the OTA namespace (s3://bpotaupdates/<name>/) AND the
 // grouping key on the badge dashboard.

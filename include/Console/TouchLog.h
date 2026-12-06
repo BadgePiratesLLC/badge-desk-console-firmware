@@ -44,4 +44,16 @@ void recordOutcome(int16_t upX, int16_t upY, int8_t tileSlot, const char* cardId
 // was let through.
 void noteActionTarget(const char* cardId, const char* target);
 
+// Nexus b978dcc8 ("it lags just a bit"): a DRAW_MAIN_END event on the
+// active screen fires every time LVGL actually repaints, screen root
+// included, since a repaint always walks the full z-order stack under
+// whatever area got invalidated — so this is the first point app code
+// can see that something genuinely reached the draw buffer (and, given
+// this panel's flush is a blocking SPI write with no DMA queueing, is
+// within a couple ms of actually being on glass). Called from a stateless
+// event cb registered once on the screen root in console_main.cpp's
+// setup(). No-ops unless a recordDown() is still waiting on it — captures
+// only the FIRST repaint after a touch-down, not every repaint after.
+void noteFirstDrawIfPending();
+
 } // namespace TouchLog

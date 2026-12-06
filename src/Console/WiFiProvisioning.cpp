@@ -10,6 +10,17 @@
 #include "Hardware/ResetLog.h"
 #include "Hardware/Screen_Module.h"  // the shared `tft` instance
 
+// Nexus b6278d97 (Kevin's typed-boot-log add-on): defined in
+// console_main.cpp, which owns the boot splash and the shared `tft`
+// instance this file also draws through. Forward-declared here rather
+// than pulled in via a new header include because this is the ONLY call
+// site in this file, and it's a no-op once the badge is past boot (the
+// splash is gone, bootSplashLogTick() just redraws screen real-estate
+// AppManager::init() has already overwritten by then — harmless, never
+// reached from reopenSetupPortal()'s post-boot path since that only calls
+// tryStationHandoffWhileApUp(), not tryConnect()).
+void bootSplashLogTick();
+
 namespace WiFiProvisioning {
 
 namespace {
@@ -48,6 +59,10 @@ bool tryConnect(const String& ssid, const String& password, uint32_t timeoutMs) 
     uint32_t start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
         delay(250);
+        // Nexus b6278d97: advances the boot log's typewriter reveal for
+        // the active "> wifi ..." line while this real step is still
+        // running, at no added boot cost — see the comment above.
+        bootSplashLogTick();
     }
     return WiFi.status() == WL_CONNECTED;
 }

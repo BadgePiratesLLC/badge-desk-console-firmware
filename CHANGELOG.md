@@ -23,9 +23,182 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 
 ---
 
-## [2.5.1] — 2026-12-01
+## [Unreleased]
 
-**Not yet tagged/published — see the note below.**
+### Added (Nexus 10f4e073 — single-source-of-truth investigation)
+- **Anti-rollback marker, ported from QACode_27 (`bdd810e2`).** Every
+  `main`-line release here lacked the embedded `BPOTA-VERS-MARK` build
+  marker and the version check in `otaDownloadVerifyAndFlash()` that
+  refuses to activate a genuinely-signed-but-older image. That gap is
+  *why* this repo has never actually shipped to the live console despite
+  three attempts (2.5.3 split-repo stage, 2.5.4 TLS stage, now the screen
+  mode picker in PR #4/`ce501005`): without the marker, any image this
+  repo publishes under `DESK-N16R2` would be refused by a console already
+  running a QACode_27 build that has it, and conversely a console that
+  somehow booted an un-marked image from here would have no downgrade
+  protection at all. Closing this is a precondition for this repo ever
+  becoming the real OTA source for `s3://bpotaupdates/DESK-N16R2/`, not a
+  one-off bug fix — see the status note below.
+
+### Remaining known gap — diagnostic-only, does not block cutover
+QACode_27's wake-tap-specific latency probe (Nexus b978dcc8 round 2 —
+`recordWake()`, `lastWakeDetectedMs`) is still not ported here. That round
+2 addition measures the `SleepManager` wake tap specifically (a touch
+`console_main.cpp`'s read callback swallows before it ever reaches
+`CardApp`/`TouchLog::recordDown()`), which is a separate hook into the
+sleep/wake path, not part of the `downToDrawMs` probe above. Jared's
+2026-12-06 b978dcc8 DoD only asked for the `downToDrawMs` probe (now
+ported above); the wake-tap-specific round-2 probe stays deferred as a
+follow-up unless a future ticket asks for it. `/touch-log` works and now
+reports `downToDrawMs`; it just won't report `lastWakeDetectedMs` until
+round 2 is ported too.
+
+---
+
+## [2.5.9] — 2026-12-06
+
+### Fixed (Nexus b978dcc8 — DoD item 1)
+- **`GET /touch-log` now reports `downToDrawMs`**, ported from QACode_27
+  (`197cb9d`): `TouchLog::noteFirstDrawIfPending()` wired to a
+  `DRAW_MAIN_END` LVGL event cb on the screen root in `console_main.cpp`'s
+  `setup()`, armed by `recordDown()` and read back once the matching
+  `recordOutcome()` lands. This is the touch-down-to-first-repaint number
+  Nexus b978dcc8's DoD item 1 asked for, alongside the `LV_DEF_REFR_PERIOD`
+  fix already shipped in `[2.5.8]` — both now in the release that publishes
+  from this tag.
+
+---
+
+## [2.5.8] — 2026-12-05
+
+### Fixed (Nexus 281ee5a2 — Gilfoyle hardware verify, 2026-12-05)
+- **`/layout` 501'd on every OTA-only console.** The layout editor page
+  was served only from the spiffs partition, written only by
+  `pio run -e desk_console -t uploadfs` over USB. OTA writes app0/app1
+  and never touches spiffs, so every console a buyer owns — none have a
+  USB cable — got a permanent 501. Fixed by embedding
+  `assets/layout_html.gz` straight into the app image
+  (`board_build.embed_files`) so the page ships with the normal OTA
+  push. `data/layout.html` + `uploadfs` remain as an optional USB
+  override for dev boards.
+- **The "+ Add" sheet never reached this repo's page.** `/tile-add`'s
+  backend (`ActionClient::sendAdd`, `handleTileAddPost`) landed here in
+  `e08db63`, but `data/layout.html` was still the pre-slice-4 copy —
+  empty slots showed "coming in a later update" instead of opening the
+  add sheet. Ported the current page from QACode_27 (stocks + world
+  clock add types, the only two plugins this host build supports an add
+  for today).
+
+### Fixed (Nexus 281ee5a2 — before tag, Jared's GO addition, 2026-12-06)
+- **Tap lag — `LV_DEF_REFR_PERIOD` 33ms → 16ms, ported from QACode_27
+  (`197cb9d`, Nexus b978dcc8).** `[Unreleased]`'s known-gap note above had
+  this backwards: it said only the diagnostic touch-latency probe was
+  still missing, but the actual perf fix (this define) was unported too.
+  Caught before tagging per Jared's GO on Nexus e566a1d5 — this repo
+  would otherwise have shipped Kevin's console a visible tap-lag
+  regression versus the QACode_27 line it OTA-replaces. The touch-log
+  probe itself stays deferred (diagnostic-only, see above).
+
+### Also included — rode along on `main` since this entry was drafted
+- `f3da813` (Nexus 2829c150, PR #7) — wires `esp_core_dump` into
+  `ResetLog` panic PC capture. Diagnostics-only, no behavior change for
+  normal use; merged to `main` and CI/Codex-gate reviewed before this
+  tag point but has no `BADGE_VERSION` bump or changelog entry of its
+  own, so it is folded into this `2.5.8` tag rather than left
+  undocumented. Flagging here instead of silently shipping it unlisted.
+
+---
+
+## [2.5.7] — 2026-12-04
+
+### Added (Nexus 10f4e073 — single-source-of-truth cutover)
+- **Screen mode picker — Always on / Timeout / Schedule (Nexus 5dfe58df,
+  PR #4's `ce501005`+`57424459`), already native to this repo** (PR #4
+  merged here 2026-12-02, before the anti-rollback gap made this repo
+  unable to ship it) — this release is what finally carries it to the
+  live console.
+- **Night-mode OTA auto-install + `OtaWorker` concurrency guard**,
+  ported in the `[2.5.5]` entry below — carried into this release.
+- **`ActionClient::sendAdd()` + `POST /tile-add`, ported from QACode_27
+  (Nexus 281ee5a2 slice 4).** The layout editor's "+ Add" button on an
+  empty tile slot relays to whichever host last pushed cards, same
+  dumb-relay shape as the existing `/tile-edit`/`/tile-move`. This
+  repo's `handleLayoutGet()` already served the browser-side "+ Add" UI
+  (byte-identical to QACode_27's) — only the backend handler was
+  missing, so the button 404'd here until now.
+- **Boot splash restored to Kevin's approved ASCII-art design (Nexus
+  b6278d97), via `include/Console/BootSplash.h` ported from QACode_27.**
+  This repo's own splash was still the superseded `f43f153a` block-glyph
+  design and never got Kevin's "2!! that is it, perfect" revision or the
+  typewriter boot-log add-on — shipping it as-is would have been a
+  visible regression on a screen Kevin specifically signed off on days
+  ago. `console_main.cpp`'s `ResetLog::markBootPhase()` panic-diagnostic
+  checkpoints (Nexus b6e31c9b round 3, this repo's own addition that
+  QACode_27 never got) are kept alongside the restored splash calls —
+  this was a genuine two-way merge, not a one-directional copy.
+- `BADGE_VERSION` 2.5.5 → 2.5.7, matching the live console's current
+  release line.
+
+### Resolved — the "Known gap" note above
+Of the six files flagged 2026-12-03 as two-way-drifted
+(`FeedClient.cpp`, `UsageServer.cpp`, `TouchLog.cpp`, `ActionClient.cpp`,
+`HomeAssistantClient.cpp`, `WiFiProvisioning.cpp`) plus `console_main.cpp`
+(found during this round, missed by the original file list): `FeedClient.cpp`
+and `HomeAssistantClient.cpp` needed nothing, this repo was already ahead
+(`ResetLog::ActionScope` tagging). `ActionClient.cpp`/`UsageServer.cpp`
+needed `sendAdd()`/`/tile-add` (above). `WiFiProvisioning.cpp` and
+`console_main.cpp` needed the boot-splash wiring (above). Only
+`TouchLog.cpp`'s wake-tap diagnostic remains — see the note above this
+entry.
+
+**This repo is now the release path.** Tag this commit, publish to
+`s3://bpotaupdates/DESK-N16R2/`, and retire `QACode_27`'s `env:desk_console`
+— it stays in that repo's history as a reference/rollback copy, but no
+future desk-console release is built from it. See QACode_27's own
+CHANGELOG for the matching retirement note.
+
+---
+
+## [2.5.5] — 2026-12-04
+
+### Added (Nexus 10f4e073 — single-source-of-truth investigation, continued)
+- **Night-mode OTA auto-install, ported from QACode_27 (`fc1e8f9`/PR #58,
+  Nexus d2f116ae).** `OtaWorker`'s background task now installs an
+  available update unattended when `SleepManager::inNightWindow()` is true
+  AND `SleepManager::isBacklightOff()` — the backlight-off check is what
+  guarantees this never fires while the screen is awake from a tap, since
+  a tap always clears it back to Awake first. Same signed
+  verify-then-`Update.end()` path the on-device tap and `/ota-update`
+  already use. `/ota-status` gains `autoInstall` (night schedule on/off)
+  and `nextWindow` (e.g. `"23:00-07:00"`, or `null`). `SleepManager`'s
+  previously-internal night-window check is now also exported as
+  `inNightWindow()` (internal implementation renamed `inNightWindowImpl()`
+  to make room), matching the equivalent split already live in QACode_27.
+- **`OtaWorker` concurrency guard + LVGL gate during a flash, ported from
+  QACode_27 (`877bee2`, Codex P1/P2 review on PR #58).** The unattended
+  night-window install, `/ota-update`, and the on-device tap all call
+  `OTA::installUpdate()`; it now refuses a concurrent call
+  (`OTA::installInProgress()`) instead of racing the shared `Update`
+  object and `ota.cpp`'s static download/scanner buffers. `console_main.cpp`'s
+  `loop()` also skips `lv_timer_handler()`/`AppManager::tick()` for the
+  duration of any install, so a tap waking the screen mid-download can't
+  repaint over `installUpdate()`'s raw-TFT progress screen.
+
+This closes two of the "Known gap" items from the `[Unreleased]` entry
+above (night-mode auto-install, `OtaWorker` concurrency guard) but NOT
+the rest — see that entry's updated list. Still not the release path.
+
+---
+
+## [2.5.4] — 2026-12-03
+
+**Not yet tagged/published — see the note below.** `BADGE_VERSION` was
+`2.5.1` on `main` (PR #2's bump) while `2.5.2`/`2.5.3` were ad hoc,
+never-committed bumps applied only at local build/stage time for live
+testing on Kevin's console (Nexus b6e31c9b's own bulletin trail) — this
+commit jumps `main` straight to `2.5.4` to stay ahead of what is actually
+live rather than re-using a number the OTA manifest's packed-integer
+version check would treat as a downgrade.
 
 ### Added (Nexus b6e31c9b — Jared's 06:20 CT readback: v2.5.0, uptime 58s,
 "Last reset: panic/exception"; Kevin: "it crashed when I tried to go into
@@ -166,7 +339,54 @@ heap/uptime (and boot phase, if it's a setup()-time crash) will finally
 be the real pre-crash numbers — the first time since this log existed
 that they will be.
 
-### Fixed, fifth pass — `otaBootLoopGuardTripped()`'s own streak counter had the same bug (Nexus 51747f1a)
+### Fixed, fifth pass — a concrete suspect for the heap drop itself
+`resolveWeatherStation()` (`FeedClient.cpp`, new in the 2.5.x weather
+feature — the feature that lines up with this ticket's "min-free heap
+has been ~41-42KB since 2.4.9's ~110KB" observation) opens TWO
+`WiFiClientSecure`/`HTTPClient` pairs in the same function body: `client`/
+`http` for the `points` lookup, then `client2`/`http2` for the
+`observationStations` lookup. Its own comment claimed these are "two
+sequential TLS sessions... never open at once," but that was never
+actually true: `HTTPClient::_reuse` defaults to `true`
+(`HTTPClient.h:280`), so `http.end()`'s `disconnect(false)` takes the
+"tcp keep open for reuse" branch and skips `_client->stop()` entirely
+(`HTTPClient.cpp:392-396`) — `client`'s mbedTLS session (RX+TX record
+buffers, `ssl_client.cpp`'s `stop_ssl_socket()` never runs) stays fully
+allocated for the rest of the function, exactly while `client2` opens a
+*second*, concurrent TLS session for the stations lookup. Nothing in
+this function ever actually reuses either connection (both `client`/
+`http` and `client2`/`http2` are discarded at function return), so the
+"kept open" session was pure waste, held alive by nothing but C++ scope
+— and `resolveWeatherStation()` runs once per boot/reconfigure (its
+result is cached into `weatherCfg.stationId`), which matches `ESP.
+getMinFreeHeap()`'s behavior as a one-time, permanent low-water mark
+rather than a progressive leak: the drop is the same size regardless of
+whether uptime is 53s or 24000s+.
+
+Added `http.setReuse(false)` / `http2.setReuse(false)` right after each
+`begin()` so `end()` unconditionally calls `stop()` and the first
+session's buffers are actually freed before the second opens — making
+the existing "one TLS session at a time" comment true instead of
+aspirational. Also added the same call to `fetchWeather()`/`fetchStock()`/
+`fetchSport()` for consistency/defense-in-depth: those each only ever
+hold one client, so there's no concurrent-doubling bug there today, but
+leaving `_reuse` at its default there too meant each connection sat in
+"kept open for reuse, never actually reused" limbo until its enclosing
+function returned, for no benefit.
+
+This is a real, verified-against-the-vendored-library-source bug and a
+plausible contributor to the ticket's heap-floor regression, not a
+simulated or hand-waved one — but it is NOT confirmed to be the actual
+panic's trigger. It explains why the floor moved, which plausibly
+explains why a previously-survivable allocation (Kevin's original 06:20
+CT Settings-tap panic) tipped over, but confirming that chain needs the
+real backtrace/heap/action-tag data this ticket's earlier passes
+instrumented for, captured on a live device running this fix, on the
+*next* abnormal reset — same caveat every pass before this one has
+carried. `pio run -e desk_console` clean, same RAM/Flash as before
+(42.8%/26.8%).
+
+### Fixed, sixth pass — `otaBootLoopGuardTripped()`'s own streak counter had the same bug (Nexus 51747f1a)
 The `src/QA/ota.cpp` gap flagged (not fixed) two paragraphs up gets its own
 fix here. `s_otaSoftResetStreak` was `RTC_DATA_ATTR`, reloaded from its
 zero-initializer on every `ESP_RST_PANIC`/`ESP_RST_TASK_WDT`/

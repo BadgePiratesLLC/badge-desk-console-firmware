@@ -416,10 +416,12 @@ void CardApp::onExit() {
     pairingReturnsToSettings = false;
     settingsContainer = nullptr;
     sleepContainer = nullptr;
+    sleepModeDropdown = nullptr;
     sleepBrightnessSlider = nullptr;
     sleepBrightnessValueLabel = nullptr;
+    sleepTimeoutSection = nullptr;
     sleepTimeoutDropdown = nullptr;
-    sleepNightSwitch = nullptr;
+    sleepNightSection = nullptr;
     sleepNightStartDropdown = nullptr;
     sleepNightEndDropdown = nullptr;
 }
@@ -2059,6 +2061,13 @@ void CardApp::buildSleepSettings() {
     lv_obj_set_style_radius(sleepContainer, 0, 0);
     lv_obj_set_style_shadow_width(sleepContainer, 0, 0);
 
+    // --- Screen mode (Nexus 5dfe58df) ---
+    lv_obj_t* modeSection = buildSettingsSection(sleepContainer, "SCREEN");
+    sleepModeDropdown = lv_dropdown_create(modeSection);
+    lv_obj_set_width(sleepModeDropdown, lv_pct(100));
+    lv_dropdown_set_options(sleepModeDropdown, "Always on\nTimeout\nSchedule");
+    lv_obj_add_event_cb(sleepModeDropdown, sleepModeChangedHandler, LV_EVENT_VALUE_CHANGED, this);
+
     // --- Brightness ---
     lv_obj_t* brightness = buildSettingsSection(sleepContainer, "BRIGHTNESS");
     lv_obj_t* brightnessRow = lv_obj_create(brightness);
@@ -2086,35 +2095,21 @@ void CardApp::buildSleepSettings() {
     snprintf(pctBuf, sizeof(pctBuf), "%u%%", SleepManager::brightnessPercent());
     lv_label_set_text(sleepBrightnessValueLabel, pctBuf);
 
-    // --- Sleep timeout ---
-    lv_obj_t* timeoutSection = buildSettingsSection(sleepContainer, "SLEEP TIMEOUT");
-    sleepTimeoutDropdown = lv_dropdown_create(timeoutSection);
+    // --- Sleep timeout --- visible for Mode::Timeout (how long idle before
+    // dark) and Mode::Schedule (how long a night wake-tap stays lit) —
+    // hidden entirely for Mode::AlwaysOn. See refreshSleepSettingsStyles().
+    sleepTimeoutSection = buildSettingsSection(sleepContainer, "SLEEP TIMEOUT");
+    sleepTimeoutDropdown = lv_dropdown_create(sleepTimeoutSection);
     lv_obj_set_width(sleepTimeoutDropdown, lv_pct(100));
     lv_dropdown_set_options(sleepTimeoutDropdown, "Never\n1 min\n5 min\n15 min\n30 min\n60 min");
     lv_obj_add_event_cb(sleepTimeoutDropdown, sleepTimeoutChangedHandler, LV_EVENT_VALUE_CHANGED, this);
 
-    // --- Night schedule ---
-    lv_obj_t* nightSection = buildSettingsSection(sleepContainer, "NIGHT SCHEDULE");
+    // --- Night schedule hours --- only meaningful (and only shown) for
+    // Mode::Schedule; the mode dropdown above is what turns the schedule
+    // on/off now, so there's no separate enable switch here anymore.
+    sleepNightSection = buildSettingsSection(sleepContainer, "NIGHT SCHEDULE");
 
-    lv_obj_t* nightToggleRow = lv_obj_create(nightSection);
-    lv_obj_set_width(nightToggleRow, lv_pct(100));
-    lv_obj_set_height(nightToggleRow, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(nightToggleRow, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(nightToggleRow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_all(nightToggleRow, 0, 0);
-    lv_obj_set_style_bg_opa(nightToggleRow, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(nightToggleRow, 0, 0);
-    lv_obj_clear_flag(nightToggleRow, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_clear_flag(nightToggleRow, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* nightLabel = lv_label_create(nightToggleRow);
-    lv_obj_set_style_text_color(nightLabel, LCD_INK, 0);
-    lv_label_set_text(nightLabel, "Screen off overnight");
-
-    sleepNightSwitch = lv_switch_create(nightToggleRow);
-    lv_obj_add_event_cb(sleepNightSwitch, sleepNightChangedHandler, LV_EVENT_VALUE_CHANGED, this);
-
-    lv_obj_t* hoursRow = lv_obj_create(nightSection);
+    lv_obj_t* hoursRow = lv_obj_create(sleepNightSection);
     lv_obj_set_width(hoursRow, lv_pct(100));
     lv_obj_set_height(hoursRow, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(hoursRow, LV_FLEX_FLOW_ROW);
@@ -2158,6 +2153,24 @@ void CardApp::buildSleepSettings() {
 void CardApp::refreshSleepSettingsStyles() {
     if (!sleepContainer) return;
 
+    SleepManager::Mode mode = SleepManager::mode();
+
+    if (sleepModeDropdown) {
+        lv_dropdown_set_selected(sleepModeDropdown, (uint16_t)mode);
+    }
+
+    // Timeout section only matters outside AlwaysOn — Schedule mode still
+    // uses it (as the night wake-tap duration), AlwaysOn ignores it.
+    if (sleepTimeoutSection) {
+        if (mode == SleepManager::Mode::AlwaysOn) lv_obj_add_flag(sleepTimeoutSection, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(sleepTimeoutSection, LV_OBJ_FLAG_HIDDEN);
+    }
+    // Night hours only matter, and only show, in Schedule mode.
+    if (sleepNightSection) {
+        if (mode == SleepManager::Mode::Schedule) lv_obj_clear_flag(sleepNightSection, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(sleepNightSection, LV_OBJ_FLAG_HIDDEN);
+    }
+
     if (sleepBrightnessSlider && !lv_obj_has_state(sleepBrightnessSlider, LV_STATE_PRESSED)) {
         uint8_t pct = SleepManager::brightnessPercent();
         lv_slider_set_value(sleepBrightnessSlider, pct, LV_ANIM_OFF);
@@ -2178,12 +2191,19 @@ void CardApp::refreshSleepSettingsStyles() {
         }
     }
 
-    if (sleepNightSwitch) {
-        if (SleepManager::nightScheduleEnabled()) lv_obj_add_state(sleepNightSwitch, LV_STATE_CHECKED);
-        else lv_obj_clear_state(sleepNightSwitch, LV_STATE_CHECKED);
-    }
     if (sleepNightStartDropdown) lv_dropdown_set_selected(sleepNightStartDropdown, SleepManager::nightScheduleStartHour());
     if (sleepNightEndDropdown) lv_dropdown_set_selected(sleepNightEndDropdown, SleepManager::nightScheduleEndHour());
+}
+
+void CardApp::sleepModeChangedHandler(lv_event_t* e) {
+    CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
+    if (!self || !self->sleepModeDropdown) return;
+    self->noteActivity();
+    uint16_t idx = lv_dropdown_get_selected(self->sleepModeDropdown);
+    if (idx <= (uint16_t)SleepManager::Mode::Schedule) {
+        SleepManager::setMode((SleepManager::Mode)idx);
+    }
+    self->refreshSleepSettingsStyles(); // show/hide the Timeout/Night sections immediately
 }
 
 void CardApp::sleepBackClickedHandler(lv_event_t* e) {
@@ -2228,18 +2248,20 @@ void CardApp::sleepTimeoutChangedHandler(lv_event_t* e) {
 }
 
 // Shared by the enable switch and both hour dropdowns — whichever fired,
-// this reads all three widgets' current state and writes the whole
-// schedule, which is simpler and no less correct than three separate
-// partial-update handlers.
+// Shared by both hour dropdowns — reads both and writes the whole
+// schedule, which is simpler and no less correct than two separate
+// partial-update handlers. Always passes enabled=true: this section is
+// only visible/interactive while Mode::Schedule is already selected (see
+// refreshSleepSettingsStyles()), so editing an hour here never needs to
+// also flip the mode.
 void CardApp::sleepNightChangedHandler(lv_event_t* e) {
     CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
     if (!self) return;
     self->noteActivity();
-    if (!self->sleepNightSwitch || !self->sleepNightStartDropdown || !self->sleepNightEndDropdown) return;
-    bool enabled = lv_obj_has_state(self->sleepNightSwitch, LV_STATE_CHECKED);
+    if (!self->sleepNightStartDropdown || !self->sleepNightEndDropdown) return;
     uint16_t startIdx = lv_dropdown_get_selected(self->sleepNightStartDropdown);
     uint16_t endIdx = lv_dropdown_get_selected(self->sleepNightEndDropdown);
-    SleepManager::setNightSchedule(enabled, (uint8_t)startIdx, (uint8_t)endIdx);
+    SleepManager::setNightSchedule(true, (uint8_t)startIdx, (uint8_t)endIdx);
 }
 
 // ---------------------------------------------------------------------

@@ -71,8 +71,15 @@
    HAL SETTINGS
  *====================*/
 
-/*Default display refresh, input device read and animation step period.*/
-#define LV_DEF_REFR_PERIOD  33      /*[ms]*/
+/*Default display refresh, input device read and animation step period.
+ * Nexus b978dcc8: was 33ms (LVGL's stock default) - that's also the touch-
+ * poll period in this LVGL version, so a tap could sit up to ~33ms before
+ * being read and another ~33ms before the repaint landed. Ported from
+ * QACode_27 (197cb9d), which dropped it to 16ms (one 60Hz frame) after
+ * Kevin reported "it lags just a bit" tapping a card. The touch-log
+ * draw-latency probe from that same QACode_27 commit is diagnostic-only
+ * and intentionally not ported here (see CHANGELOG). */
+#define LV_DEF_REFR_PERIOD  16      /*[ms]*/
 
 /*Default Dot Per Inch. Used to initialize default sizes such as widgets sized, style paddings.
  *(Not so important, you can adjust it to modify default sizes and spaces)*/

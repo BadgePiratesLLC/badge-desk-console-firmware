@@ -198,26 +198,41 @@ void handleCardsGet() {
 }
 
 // GET /layout — Nexus 281ee5a2 slice 1: the badge-served, read-only card
-// layout page (06dd5936 item 3's "on-badge page" groundwork). Served
-// straight from the spiffs partition (already reserved by
-// boards/bp_cc15_n16r2.json's default_16MB.csv, just unused until now) so
-// the page can grow past what's comfortable as an escaped C string
-// literal, and future slices (edit/drag/add — see the 2026-11-26 build
-// notes on this ticket) can add more assets without another firmware
-// change to this handler. `pio run -e desk_console -t uploadfs` writes
-// data/layout.html there; it is NOT part of the normal app0/app1 OTA
-// image and must be uploaded once per board over USB.
+// layout page (06dd5936 item 3's "on-badge page" groundwork).
+//
+// Gilfoyle's hardware verify (Nexus 281ee5a2, 2026-12-05) found this
+// previously served from the spiffs partition, written only by
+// `pio run -e desk_console -t uploadfs` over USB. OTA writes app0/app1
+// and never touches spiffs, so every console that only ever got OTA
+// updates — every buyer's unit — got a permanent 501 here. Fixed by
+// linking assets/layout_html.gz (built from data/layout.html via
+// `gzip -9 -c data/layout.html > assets/layout_html.gz`, kept in sync by
+// hand since this page doesn't change often) straight into the app
+// image via platformio.ini's board_build.embed_files, so it ships with
+// every normal OTA push. data/layout.html + the spiffs upload path stay
+// as an optional USB override for dev boards; they are no longer load
+// -bearing for buyers.
+extern "C" const uint8_t _binary_assets_layout_html_gz_start[];
+extern "C" const uint8_t _binary_assets_layout_html_gz_end[];
+
 void handleLayoutGet() {
     NetWatchdog::noteRequestServed();
-    if (!SPIFFS.exists("/layout.html")) {
-        server.send(501, "text/plain",
-            "layout page not uploaded to this board yet — run "
-            "`pio run -e desk_console -t uploadfs`");
+    const size_t embeddedLen = _binary_assets_layout_html_gz_end - _binary_assets_layout_html_gz_start;
+    if (embeddedLen > 0) {
+        server.sendHeader("Content-Encoding", "gzip");
+        server.send_P(200, "text/html", (PGM_P)_binary_assets_layout_html_gz_start, embeddedLen);
         return;
     }
-    File f = SPIFFS.open("/layout.html", "r");
-    server.streamFile(f, "text/html");
-    f.close();
+    // Dev-board fallback: USB-uploaded spiffs copy, if present.
+    if (SPIFFS.exists("/layout.html")) {
+        File f = SPIFFS.open("/layout.html", "r");
+        server.streamFile(f, "text/html");
+        f.close();
+        return;
+    }
+    server.send(501, "text/plain",
+        "layout page missing from both the embedded image and spiffs — "
+        "rebuild with assets/layout_html.gz present");
 }
 
 // POST /tile-edit — Nexus 281ee5a2 slice 2 (layout editor, edit-in-place).
@@ -301,6 +316,43 @@ void handleTileMovePost() {
     } else {
         char msg[80];
         snprintf(msg, sizeof(msg), "host rejected move (status %d)", hostStatus);
+        server.send(hostStatus >= 400 && hostStatus < 600 ? hostStatus : 502, "text/plain", msg);
+    }
+}
+
+// POST /tile-add — Nexus 281ee5a2 slice 4 (layout editor, "+ Add"). Body:
+// {"pluginId": "<feed id>", "value": "<buyer input>"} — a tap on an empty
+// slot's "+ Add" button, where the browser already picked which feed
+// type (pluginId) and collected the one text value that feed needs (a
+// symbol, a city, etc.). Same dumb-relay shape as /tile-edit/-move above
+// (unauthenticated, same-origin convenience page): this handler does no
+// validation of the value itself, it just forwards to whichever host
+// last pushed cards and reports back whatever that host decided
+// (success, "already at max", "unrecognized city", ...) so the browser
+// can show the buyer exactly why an add failed.
+void handleTileAddPost() {
+    NetWatchdog::noteRequestServed();
+    if (server.method() != HTTP_POST) {
+        server.send(405, "text/plain", "POST only");
+        return;
+    }
+    String body = server.arg("plain");
+    JsonDocument doc;
+    if (deserializeJson(doc, body) || !(doc["pluginId"] | "")[0] || !(doc["value"] | "")[0]) {
+        server.send(400, "text/plain", "bad json: need {\"pluginId\":..., \"value\":...}");
+        return;
+    }
+    if (!ActionClient::hasHost()) {
+        server.send(502, "text/plain", "no host has pushed cards to this badge yet this boot");
+        return;
+    }
+    int hostStatus = 0;
+    bool ok = ActionClient::sendAdd(body.c_str(), &hostStatus);
+    if (ok) {
+        server.send(200, "text/plain", "ok");
+    } else {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "host rejected add (status %d)", hostStatus);
         server.send(hostStatus >= 400 && hostStatus < 600 ? hostStatus : 502, "text/plain", msg);
     }
 }
@@ -597,6 +649,7 @@ void begin(uint16_t port) {
     server.on("/layout", HTTP_GET, handleLayoutGet);
     server.on("/tile-edit", HTTP_POST, handleTileEditPost);
     server.on("/tile-move", HTTP_POST, handleTileMovePost);
+    server.on("/tile-add", HTTP_POST, handleTileAddPost);
     server.on("/usage", HTTP_POST, handleUsagePost);
     server.on("/pair", HTTP_POST, handlePairPost);
     server.on("/wifi", HTTP_POST, handleWifiPost);

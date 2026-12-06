@@ -1,6 +1,7 @@
 #include "Hardware/ResetLog.h"
 #include <Preferences.h>
 #include <esp_system.h>
+#include <esp_core_dump.h>
 
 namespace ResetLog {
 
@@ -75,15 +76,18 @@ void resetRtcStateIfColdBoot() {
 }
 
 // entry format: "reason|uptimeMs|freeHeap|minFreeHeap|pc|actionTag|phase" —
-// pc is 0 for every deliberate record() call site (there's no crash PC to
-// give) and for panics until a follow-up wires up esp_core_dump/RTC
-// backtrace capture (Nexus b6e31c9b asked for this; not done yet — see
-// ota.cpp-style RTC_DATA_ATTR precedent this file already follows for the
-// rest). actionTag/phase are empty for every deliberate record() call site
-// (both are UI/setup-task concepts there, not interesting) and for panics
-// until the crashing boot happened to have one open/set. All three trailing
-// fields are optional on read so old-format entries already written to a
-// badge's NVS before this change keep reading back fine.
+// pc comes from esp_core_dump_get_summary() (Nexus 2829c150, follow-up to
+// b6e31c9b) when the panic left a valid ELF core dump in the dedicated
+// flash partition (default_16MB.csv already reserves this — confirmed no
+// partition-table change needed), and is 0 otherwise: every deliberate
+// record() call site (there's no crash PC to give), or a panic whose core
+// dump image didn't check out (e.g. a watchdog reset with no exception
+// frame to dump, or the dump itself got corrupted). actionTag/phase are
+// empty for every deliberate record() call site (both are UI/setup-task
+// concepts there, not interesting) and for panics until the crashing boot
+// happened to have one open/set. All three trailing fields are optional on
+// read so old-format entries already written to a badge's NVS before this
+// change keep reading back fine.
 void writeEntry(const char* reason, uint32_t upMs, uint32_t freeHeap, uint32_t minHeap,
                  uint32_t pc, const char* actionTag, const char* phase) {
     Preferences p;
@@ -123,6 +127,33 @@ const char* abnormalResetTag(esp_reset_reason_t reason) {
     }
 }
 
+// Reads the PC out of the core dump the panic handler left in flash, if
+// any. esp_core_dump_to_flash() only runs from the panic handler, but the
+// interrupt watchdog and task watchdog both route through that same panic
+// handler by default (CONFIG_ESP_INT_WDT_PANIC / CONFIG_ESP_TASK_WDT_PANIC),
+// so ESP_RST_INT_WDT and ESP_RST_TASK_WDT can leave a real dump too —
+// Codex caught that the first cut of this function only ever got called for
+// ESP_RST_PANIC, which silently discarded available PCs for those two and
+// left their dumps unerased for a later panic to misreport. The plain RTC
+// watchdog (ESP_RST_WDT) is the one reset reason here that never goes
+// through the panic handler, so it's still excluded below.
+// esp_core_dump_image_check() returning non-OK (ESP_ERR_NOT_FOUND when the
+// crash truly left no dump, or a genuinely corrupted one) is the expected
+// case for plenty of calls here, not an error worth logging. Erases the
+// dump once read so a later boot/panic doesn't re-report this one's PC
+// against a new crash that didn't get a chance to write its own dump.
+uint32_t readAndClearCoreDumpPc() {
+    if (esp_core_dump_image_check() != ESP_OK) return 0;
+
+    esp_core_dump_summary_t summary;
+    uint32_t pc = 0;
+    if (esp_core_dump_get_summary(&summary) == ESP_OK) {
+        pc = summary.exc_pc;
+    }
+    esp_core_dump_image_erase();
+    return pc;
+}
+
 // If this boot followed a panic/watchdog reset, the crashed code never
 // got a chance to call record() on its way down — synthesize the entry
 // here instead, from whatever noteAlive() last saw before it happened.
@@ -135,8 +166,11 @@ void recordIfAbnormalBoot() {
     esp_reset_reason_t reason = esp_reset_reason();
     if (!isAbnormalResetReason(reason)) return;
 
+    bool canHaveCoreDump = reason == ESP_RST_PANIC || reason == ESP_RST_TASK_WDT ||
+                           reason == ESP_RST_INT_WDT;
+    uint32_t pc = canHaveCoreDump ? readAndClearCoreDumpPc() : 0;
     writeEntry(abnormalResetTag(reason), s_lastAliveUptimeMs,
-               s_lastAliveFreeHeap, s_lastAliveMinFreeHeap, 0, s_lastActionTag, s_lastBootPhase);
+               s_lastAliveFreeHeap, s_lastAliveMinFreeHeap, pc, s_lastActionTag, s_lastBootPhase);
     // Clear so a second abnormal boot in a row (crash-on-boot loop, no
     // ActionScope ever opened / no later markBootPhase() call reached
     // before the next panic) doesn't keep reporting stale tags from the

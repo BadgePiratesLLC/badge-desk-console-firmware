@@ -3,6 +3,7 @@
 #include "Hardware/ResetLog.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
+#include <atomic>
 
 /*
  * BadgePirates OTA updater
@@ -490,6 +491,132 @@ static bool otaVerifySignature(const uint8_t hash32[32], const uint8_t* sig, siz
     return true;
 }
 
+#pragma endregion
+
+#pragma region Anti-rollback: embedded build version marker
+
+// Nexus bdd810e2 (found during the 4ad13f5e hardware tamper proof): the
+// signature check above proves the downloaded bytes really came from our
+// signing key and weren't tampered with - it says nothing about WHICH
+// version those bytes are. The manifest's version number is unsigned and
+// fetched over a connection that doesn't validate TLS (getAvailableVersion()'s
+// comment explains why that's considered acceptable: the manifest is public
+// and non-secret). That combination lets a DNS/MITM attacker claim
+// manifest=999 and hand back any OLDER, still-genuinely-signed
+// image+signature pair ever published - the signature verifies clean because
+// the bytes really are genuine, just not new. Worst case: downgrade to a line
+// that can't OTA at all (Nexus 608d1576), stranding the device until a USB
+// reflash.
+//
+// Fix: every build embeds its own BADGE_VERSION as a fixed-size byte
+// sequence, bracketed by a magic prefix, directly in .rodata. The streaming
+// download loop below - which already walks every byte of the image once to
+// feed the SHA-256 - also feeds those same bytes to a scanner that looks for
+// this marker. otaDownloadVerifyAndFlash() refuses to call Update.end()
+// unless a marker was found AND its version is strictly newer than
+// BADGE_VERSION, using the same isVersionNewer() the manifest check already
+// trusts. The marker lives inside the signed bytes (the signature covers the
+// whole image), so a MITM replaying an old genuine image can't edit it
+// without also invalidating the signature - and an image published before
+// this fix existed has no marker at all, which this treats as "not verified
+// newer" and refuses, closing the downgrade path to every pre-fix release
+// too.
+//
+// This does NOT try to use esp_app_desc_t (the struct ESP-IDF normally
+// embeds for exactly this purpose, at a fixed offset near the start of the
+// image). Checked directly against a locally built firmware.bin: on this
+// arduino-esp32/PlatformIO toolchain that struct is baked into the
+// precompiled core library ("arduino-lib-builder" / "esp-idf: v4.4.5 ..."),
+// identical byte-for-byte across every build regardless of BADGE_VERSION -
+// it is not actually under this project's control, so it can't carry a real
+// per-build version here.
+//
+// Ported from QACode_27 (Nexus 10f4e073) — the live desk console runs a
+// QACode_27 build precisely because this marker existed there and not here;
+// without it this repo's `main` can never be the OTA source its own CI
+// claims to verify, since a boot-safe anti-rollback check is the one thing
+// standing between "signed" and "safe to activate."
+namespace {
+
+struct OtaEmbeddedVersionMarker {
+    char magic[16];
+    char version[16];
+};
+
+static_assert(sizeof(BADGE_VERSION) <= sizeof(OtaEmbeddedVersionMarker::version),
+              "BADGE_VERSION too long for the embedded OTA anti-rollback marker");
+
+// __attribute__((used)) only stops the COMPILER from treating this as dead
+// code; it does not stop the LINKER's --gc-sections from dropping an
+// otherwise-unreferenced data section. What actually keeps it in the final
+// image is OtaVersionMarkerScanner::feed() below reading
+// g_otaVersionMarker.magic as its needle - a real reference from code that's
+// unconditionally linked (otaDownloadVerifyAndFlash() is on every OTA path).
+__attribute__((used))
+const OtaEmbeddedVersionMarker g_otaVersionMarker = {
+    "BPOTA-VERS-MARK",
+    BADGE_VERSION,
+};
+
+constexpr size_t kOtaMarkerLen = sizeof(OtaEmbeddedVersionMarker); // 32, fixed - no terminator scanning needed
+
+// Streaming search for the kOtaMarkerLen-byte marker across arbitrary chunk
+// boundaries, fed the same bytes (in the same chunks) otaDownloadVerifyAndFlash()
+// is already hashing. Carrying forward the tail of the full scan window (not
+// just the tail of the latest chunk - a chunk can be smaller than the marker
+// itself) after every feed() guarantees a marker split across any number of
+// chunks is still fully contained in some future (carry + chunk) window.
+class OtaVersionMarkerScanner {
+public:
+    void feed(const uint8_t* data, size_t len) {
+        if (found_) return; // one genuine marker per genuinely-built image - first match is the real one
+
+        // static: keep this off the task stack, same reasoning as
+        // otaDownloadVerifyAndFlash()'s own `buf`. Sized for that function's
+        // chunk size (sizeof(buf) there is 4096) plus carry headroom - the
+        // one caller of this scanner.
+        static uint8_t window[(kOtaMarkerLen - 1) + 4096];
+        if (carryLen_ + len > sizeof(window)) {
+            // Defensive only - the real caller never feeds a chunk this large.
+            len = sizeof(window) - carryLen_;
+        }
+        size_t windowLen = carryLen_;
+        memcpy(window, carry_, carryLen_);
+        memcpy(window + windowLen, data, len);
+        windowLen += len;
+
+        for (size_t i = 0; i + kOtaMarkerLen <= windowLen; i++) {
+            if (memcmp(window + i, g_otaVersionMarker.magic, sizeof(g_otaVersionMarker.magic)) == 0) {
+                const char* versionBytes = reinterpret_cast<const char*>(window + i + sizeof(g_otaVersionMarker.magic));
+                size_t versionLen = 0;
+                while (versionLen < sizeof(g_otaVersionMarker.version) && versionBytes[versionLen] != '\0') {
+                    versionLen++;
+                }
+                version_ = String(versionBytes).substring(0, versionLen);
+                found_ = true;
+                return;
+            }
+        }
+
+        size_t tail = windowLen < sizeof(carry_) ? windowLen : sizeof(carry_);
+        memcpy(carry_, window + (windowLen - tail), tail);
+        carryLen_ = tail;
+    }
+
+    bool found() const { return found_; }
+    const String& version() const { return version_; }
+
+private:
+    uint8_t carry_[kOtaMarkerLen - 1] = {};
+    size_t carryLen_ = 0;
+    bool found_ = false;
+    String version_;
+};
+
+} // namespace
+
+#pragma endregion
+
 // Replaces the old ESPhttpUpdate.update(binUrl) one-liner. That call left
 // no hook to check anything before Update.end() activated the new boot
 // partition - this version streams the image through our own SHA-256 while
@@ -536,6 +663,11 @@ static t_httpUpdate_return otaDownloadVerifyAndFlash(const String& binUrl, const
     mbedtls_sha256_init(&sha);
     mbedtls_sha256_starts(&sha, 0 /* SHA-256, not SHA-224 */);
 
+    // Nexus bdd810e2: fed the exact same chunks as the SHA-256 above, so the
+    // anti-rollback check below has an answer by the time the loop ends -
+    // see this scanner's own comment for why it exists.
+    OtaVersionMarkerScanner versionScanner;
+
     static uint8_t buf[4096]; // static: keep this off the task stack
     WiFiClient* stream = http.getStreamPtr();
     size_t written = 0;
@@ -567,6 +699,7 @@ static t_httpUpdate_return otaDownloadVerifyAndFlash(const String& binUrl, const
         }
         lastDataMs = millis();
         mbedtls_sha256_update(&sha, buf, n);
+        versionScanner.feed(buf, n);
         if (Update.write(buf, n) != n) {
             Serial.printf("[OTA] Flash write failed: %s\n", Update.errorString());
             streamFailed = true;
@@ -589,6 +722,22 @@ static t_httpUpdate_return otaDownloadVerifyAndFlash(const String& binUrl, const
         // Do NOT call Update.end() - that is the call that would activate
         // this partition. abort() leaves the currently-running firmware as
         // the boot target, exactly like any other failed download.
+        Update.abort();
+        return HTTP_UPDATE_FAILED;
+    }
+
+    // Nexus bdd810e2: a genuine signature only proves these bytes came from
+    // our signing key once, at whatever version they actually are - it does
+    // not prove the attacker's unsigned, unauthenticated manifest claim
+    // about which version that is. Refuse to activate unless the image
+    // itself (not the manifest) says it's actually newer than what's running
+    // now. No marker found (an image published before this fix existed, or
+    // ever) is treated the same as "not newer" - see the marker's own
+    // comment for why that's the correct default, not just a cautious one.
+    String embeddedVersion = versionScanner.found() ? versionScanner.version() : String("<no marker>");
+    if (!versionScanner.found() || !isVersionNewer(versionScanner.version(), String(BADGE_VERSION))) {
+        Serial.printf("[OTA] Anti-rollback: downloaded image reports version %s (currently running %s) - refusing to activate.\n",
+                      embeddedVersion.c_str(), BADGE_VERSION);
         Update.abort();
         return HTTP_UPDATE_FAILED;
     }
@@ -646,7 +795,26 @@ String OTA::checkForNewerVersion() {
 // CardApp's updateRowClickedHandler, which invalidates the screen right
 // after calling this). A successful install still restarts
 // unconditionally, same as every other OTA path in this file.
+// std::atomic, not a plain volatile bool - OtaWorker's unattended install
+// runs on core 0 while a tap or /ota-update's installUpdate() call can come
+// from core 1's loop(). A plain bool's check-then-set is two separate steps;
+// both cores can read it false before either writes true, letting both
+// proceed into otaDownloadVerifyAndFlash() and race the shared Update
+// object and this file's static download/scanner buffers (Codex P1 on
+// Nexus 10f4e073's night-auto-install port, flagged on the QACode_27-mirror
+// code before this ever shipped there either). compare_exchange_strong is
+// the atomic test-and-set this needs: exactly one caller's CAS succeeds and
+// claims the guard, no matter which core gets there first.
+static std::atomic<bool> otaInstallInProgress{false};
+
+bool OTA::installInProgress() { return otaInstallInProgress.load(); }
+
 void OTA::installUpdate(const String& toVersion) {
+    bool expected = false;
+    if (!otaInstallInProgress.compare_exchange_strong(expected, true)) {
+        Serial.println("[OTA] installUpdate() already running via another path - ignoring concurrent call");
+        return;
+    }
     indicate_updating(BADGE_VERSION, toVersion.c_str());
 
     Serial.println("[OTA] Update is downloading/installing...");
@@ -680,6 +848,9 @@ void OTA::installUpdate(const String& toVersion) {
         delay(2000);
         break;
     }
+    // Only reached on failure - the success case restarts above and never
+    // gets here.
+    otaInstallInProgress = false;
 }
 
 void OTA::checkOTASync()
