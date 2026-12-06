@@ -41,7 +41,11 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
   one-off bug fix — see the status note below.
 
 ### Remaining known gap — diagnostic-only, does not block cutover
-One item from the 2026-12-03 drift audit below is still not ported:
+**Correction (Nexus 281ee5a2, 2026-12-06):** this note previously implied
+the *only* thing missing from the Nexus b978dcc8 port was the diagnostic
+probe below. That was wrong — `LV_DEF_REFR_PERIOD` itself (the actual
+tap-lag fix, 33ms → 16ms) was also still unported and is now fixed in
+`[2.5.8]` below. Only the diagnostic probe remains deferred:
 QACode_27's `TouchLog.cpp` wake-tap latency probe (Nexus b978dcc8 —
 `firstDrawMs`/`downToDrawMs`, `recordWake()`, `noteFirstDrawIfPending()`,
 `lastWakeDetectedMs`). It's a debugging aid Kevin/Gilfoyle read alongside
@@ -72,6 +76,24 @@ release; `/touch-log` still works here, it just won't report a
   add sheet. Ported the current page from QACode_27 (stocks + world
   clock add types, the only two plugins this host build supports an add
   for today).
+
+### Fixed (Nexus 281ee5a2 — before tag, Jared's GO addition, 2026-12-06)
+- **Tap lag — `LV_DEF_REFR_PERIOD` 33ms → 16ms, ported from QACode_27
+  (`197cb9d`, Nexus b978dcc8).** `[Unreleased]`'s known-gap note above had
+  this backwards: it said only the diagnostic touch-latency probe was
+  still missing, but the actual perf fix (this define) was unported too.
+  Caught before tagging per Jared's GO on Nexus e566a1d5 — this repo
+  would otherwise have shipped Kevin's console a visible tap-lag
+  regression versus the QACode_27 line it OTA-replaces. The touch-log
+  probe itself stays deferred (diagnostic-only, see above).
+
+### Also included — rode along on `main` since this entry was drafted
+- `f3da813` (Nexus 2829c150, PR #7) — wires `esp_core_dump` into
+  `ResetLog` panic PC capture. Diagnostics-only, no behavior change for
+  normal use; merged to `main` and CI/Codex-gate reviewed before this
+  tag point but has no `BADGE_VERSION` bump or changelog entry of its
+  own, so it is folded into this `2.5.8` tag rather than left
+  undocumented. Flagging here instead of silently shipping it unlisted.
 
 ---
 
