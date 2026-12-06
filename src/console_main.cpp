@@ -428,6 +428,15 @@ void setup() {
     ResetLog::markBootPhase("boot:ui-init");
     lv_obj_t* root = lv_screen_active();
     AppManager::init(root);
+
+    // Nexus b978dcc8: DRAW_MAIN_END on the screen root fires on every
+    // actual repaint (a repaint always walks the full z-order stack under
+    // whatever area got invalidated, root included) - this is the
+    // cheapest hook that sees "something really reached the draw buffer"
+    // without touching the bundled lv_tft_espi flush callback. See
+    // TouchLog::noteFirstDrawIfPending()'s header comment.
+    lv_obj_add_event_cb(root, [](lv_event_t*) { TouchLog::noteFirstDrawIfPending(); },
+                         LV_EVENT_DRAW_MAIN_END, nullptr);
 }
 
 void loop() {

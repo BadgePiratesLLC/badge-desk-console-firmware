@@ -40,20 +40,27 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
   becoming the real OTA source for `s3://bpotaupdates/DESK-N16R2/`, not a
   one-off bug fix — see the status note below.
 
+### Fixed (Nexus b978dcc8 — DoD item 1, 2026-12-06)
+- **`GET /touch-log` now reports `downToDrawMs`**, ported from QACode_27
+  (`197cb9d`): `TouchLog::noteFirstDrawIfPending()` wired to a
+  `DRAW_MAIN_END` LVGL event cb on the screen root in `console_main.cpp`'s
+  `setup()`, armed by `recordDown()` and read back once the matching
+  `recordOutcome()` lands. This is the touch-down-to-first-repaint number
+  Nexus b978dcc8 asked Done-bar item 1 for, alongside the `LV_DEF_REFR_PERIOD`
+  fix already in `[2.5.8]` below — both now live on `main`.
+
 ### Remaining known gap — diagnostic-only, does not block cutover
-**Correction (Nexus 281ee5a2, 2026-12-06):** this note previously implied
-the *only* thing missing from the Nexus b978dcc8 port was the diagnostic
-probe below. That was wrong — `LV_DEF_REFR_PERIOD` itself (the actual
-tap-lag fix, 33ms → 16ms) was also still unported and is now fixed in
-`[2.5.8]` below. Only the diagnostic probe remains deferred:
-QACode_27's `TouchLog.cpp` wake-tap latency probe (Nexus b978dcc8 —
-`firstDrawMs`/`downToDrawMs`, `recordWake()`, `noteFirstDrawIfPending()`,
-`lastWakeDetectedMs`). It's a debugging aid Kevin/Gilfoyle read alongside
-a stopwatch to measure screen-wake latency, wired to a `DRAW_MAIN_END`
-LVGL hook in `console_main.cpp` — nothing in normal buyer-facing behavior
-calls or depends on it. Deferred as follow-up rather than blocking this
-release; `/touch-log` still works here, it just won't report a
-`lastWakeDetectedMs` field until this is ported.
+QACode_27's wake-tap-specific latency probe (Nexus b978dcc8 round 2 —
+`recordWake()`, `lastWakeDetectedMs`) is still not ported here. That round
+2 addition measures the `SleepManager` wake tap specifically (a touch
+`console_main.cpp`'s read callback swallows before it ever reaches
+`CardApp`/`TouchLog::recordDown()`), which is a separate hook into the
+sleep/wake path, not part of the `downToDrawMs` probe above. Jared's
+2026-12-06 b978dcc8 DoD only asked for the `downToDrawMs` probe (now
+ported above); the wake-tap-specific round-2 probe stays deferred as a
+follow-up unless a future ticket asks for it. `/touch-log` works and now
+reports `downToDrawMs`; it just won't report `lastWakeDetectedMs` until
+round 2 is ported too.
 
 ---
 
