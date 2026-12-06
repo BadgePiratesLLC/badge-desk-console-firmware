@@ -8,12 +8,30 @@ on:
 
 jobs:
   build:
-    # Self-hosted macOS runner on localllm, same as QACode_27 (this repo's
-    # firmware lines originally lived there before the split, Nexus 1d01c372).
-    runs-on: [self-hosted, localllm]
+    # GitHub-hosted (agent-repo Nexus 313afe17). This job runs on
+    # pull_request in a PUBLIC repo, and `platformio run` executes the PR's
+    # own build scripts -- it must never reach the self-hosted localllm
+    # runner. Only the tag-triggered upload_firmware.yml stays self-hosted.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
       - name: PlatformIO version
         run: pio --version
       - name: Build with PlatformIO
