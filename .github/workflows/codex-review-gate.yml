@@ -19,10 +19,16 @@ on:
 
 jobs:
   codex-p1-gate:
-    # Self-hosted macOS runner on localllm (Nexus 62b2bf04, Nivek decision
-    # 4c2f13bc: private-repo Actions minutes cap) -- node is already on
-    # PATH here, same as platformio-build.yml.
-    runs-on: [self-hosted, localllm]
+    # GitHub-hosted (agent-repo Nexus 313afe17). This repo is PUBLIC, so a
+    # pull_request job must never land on the self-hosted localllm runner:
+    # an outside PR would run its own code on the host where the agents and
+    # their secrets live. Public repos get free hosted minutes, so the old
+    # private-repo minutes cap (4c2f13bc) no longer applies. gh + node are
+    # preinstalled on ubuntu-latest.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Fail if any Codex P1 finding is unanswered
         env:
