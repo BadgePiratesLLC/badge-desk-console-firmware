@@ -128,15 +128,20 @@ const char* abnormalResetTag(esp_reset_reason_t reason) {
 }
 
 // Reads the PC out of the core dump the panic handler left in flash, if
-// any. ESP_RST_PANIC is the only abnormal reset reason that can have one —
-// esp_core_dump_to_flash() only runs from the panic handler itself, so a
-// watchdog reset (task/int/plain WDT) never produces one, and
-// esp_core_dump_image_check() returning non-OK (ESP_ERR_NOT_FOUND on a
-// bare WDT reset, or a genuinely corrupted dump) is the expected case
-// there, not an error worth logging. Erases the dump once read so a later
-// boot/panic doesn't re-report this one's PC against a new crash that
-// didn't get a chance to write its own dump (e.g. the new panic is itself
-// a WDT reset).
+// any. esp_core_dump_to_flash() only runs from the panic handler, but the
+// interrupt watchdog and task watchdog both route through that same panic
+// handler by default (CONFIG_ESP_INT_WDT_PANIC / CONFIG_ESP_TASK_WDT_PANIC),
+// so ESP_RST_INT_WDT and ESP_RST_TASK_WDT can leave a real dump too —
+// Codex caught that the first cut of this function only ever got called for
+// ESP_RST_PANIC, which silently discarded available PCs for those two and
+// left their dumps unerased for a later panic to misreport. The plain RTC
+// watchdog (ESP_RST_WDT) is the one reset reason here that never goes
+// through the panic handler, so it's still excluded below.
+// esp_core_dump_image_check() returning non-OK (ESP_ERR_NOT_FOUND when the
+// crash truly left no dump, or a genuinely corrupted one) is the expected
+// case for plenty of calls here, not an error worth logging. Erases the
+// dump once read so a later boot/panic doesn't re-report this one's PC
+// against a new crash that didn't get a chance to write its own dump.
 uint32_t readAndClearCoreDumpPc() {
     if (esp_core_dump_image_check() != ESP_OK) return 0;
 
@@ -161,7 +166,9 @@ void recordIfAbnormalBoot() {
     esp_reset_reason_t reason = esp_reset_reason();
     if (!isAbnormalResetReason(reason)) return;
 
-    uint32_t pc = (reason == ESP_RST_PANIC) ? readAndClearCoreDumpPc() : 0;
+    bool canHaveCoreDump = reason == ESP_RST_PANIC || reason == ESP_RST_TASK_WDT ||
+                           reason == ESP_RST_INT_WDT;
+    uint32_t pc = canHaveCoreDump ? readAndClearCoreDumpPc() : 0;
     writeEntry(abnormalResetTag(reason), s_lastAliveUptimeMs,
                s_lastAliveFreeHeap, s_lastAliveMinFreeHeap, pc, s_lastActionTag, s_lastBootPhase);
     // Clear so a second abnormal boot in a row (crash-on-boot loop, no
