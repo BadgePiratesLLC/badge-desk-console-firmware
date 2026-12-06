@@ -40,15 +40,6 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
   becoming the real OTA source for `s3://bpotaupdates/DESK-N16R2/`, not a
   one-off bug fix — see the status note below.
 
-### Fixed (Nexus b978dcc8 — DoD item 1, 2026-12-06)
-- **`GET /touch-log` now reports `downToDrawMs`**, ported from QACode_27
-  (`197cb9d`): `TouchLog::noteFirstDrawIfPending()` wired to a
-  `DRAW_MAIN_END` LVGL event cb on the screen root in `console_main.cpp`'s
-  `setup()`, armed by `recordDown()` and read back once the matching
-  `recordOutcome()` lands. This is the touch-down-to-first-repaint number
-  Nexus b978dcc8 asked Done-bar item 1 for, alongside the `LV_DEF_REFR_PERIOD`
-  fix already in `[2.5.8]` below — both now live on `main`.
-
 ### Remaining known gap — diagnostic-only, does not block cutover
 QACode_27's wake-tap-specific latency probe (Nexus b978dcc8 round 2 —
 `recordWake()`, `lastWakeDetectedMs`) is still not ported here. That round
@@ -61,6 +52,20 @@ ported above); the wake-tap-specific round-2 probe stays deferred as a
 follow-up unless a future ticket asks for it. `/touch-log` works and now
 reports `downToDrawMs`; it just won't report `lastWakeDetectedMs` until
 round 2 is ported too.
+
+---
+
+## [2.5.9] — 2026-12-06
+
+### Fixed (Nexus b978dcc8 — DoD item 1)
+- **`GET /touch-log` now reports `downToDrawMs`**, ported from QACode_27
+  (`197cb9d`): `TouchLog::noteFirstDrawIfPending()` wired to a
+  `DRAW_MAIN_END` LVGL event cb on the screen root in `console_main.cpp`'s
+  `setup()`, armed by `recordDown()` and read back once the matching
+  `recordOutcome()` lands. This is the touch-down-to-first-repaint number
+  Nexus b978dcc8's DoD item 1 asked for, alongside the `LV_DEF_REFR_PERIOD`
+  fix already shipped in `[2.5.8]` — both now in the release that publishes
+  from this tag.
 
 ---
 
