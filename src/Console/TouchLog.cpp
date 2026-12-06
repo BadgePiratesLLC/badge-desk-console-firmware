@@ -14,6 +14,7 @@ constexpr size_t CAPACITY = 30; // a few minutes of normal tapping, or one whole
 struct Entry {
     uint32_t downMs = 0;
     uint32_t upMs = 0;
+    uint32_t firstDrawMs = 0; // 0 = no repaint was ever observed between this down and its outcome
     int16_t downX = -1, downY = -1;
     int16_t upX = -1, upY = -1;
     int8_t tileSlot = -1; // 0..7, or -1 for the center tile/no tile
@@ -30,6 +31,10 @@ size_t filled = 0;
 // recordOutcome() call. There is only ever one finger on this panel.
 int16_t pendingDownX = -1, pendingDownY = -1;
 uint32_t pendingDownMs = 0;
+// Nexus b978dcc8: set by the first noteFirstDrawIfPending() call after
+// pendingDownMs was armed - 0 means "no repaint observed yet for this
+// press", same sentinel convention as Entry::firstDrawMs above.
+uint32_t pendingFirstDrawMs = 0;
 
 const char* outcomeStr(Outcome o) {
     switch (o) {
@@ -57,6 +62,14 @@ void handleGet() {
         o["downMs"] = e.downMs;
         o["upMs"] = e.upMs;
         o["holdMs"] = e.upMs >= e.downMs ? (e.upMs - e.downMs) : 0;
+        // Nexus b978dcc8: touch-down to first observed repaint - the number
+        // the ticket actually wants. 0/omitted "downToDrawMs" means no
+        // repaint was seen between this down and its outcome (shouldn't
+        // happen for an Accepted tap, since the PRESSED border alone
+        // invalidates the tile - would mean the probe itself missed it).
+        if (e.firstDrawMs != 0 && e.firstDrawMs >= e.downMs) {
+            o["downToDrawMs"] = e.firstDrawMs - e.downMs;
+        }
         o["downX"] = e.downX;
         o["downY"] = e.downY;
         o["upX"] = e.upX;
@@ -82,12 +95,14 @@ void recordDown(int16_t x, int16_t y) {
     pendingDownX = x;
     pendingDownY = y;
     pendingDownMs = millis();
+    pendingFirstDrawMs = 0; // arm the probe fresh for this press
 }
 
 void recordOutcome(int16_t upX, int16_t upY, int8_t tileSlot, const char* cardId, Outcome outcome) {
     Entry& e = ring[head];
     e.downMs = pendingDownMs;
     e.upMs = millis();
+    e.firstDrawMs = pendingFirstDrawMs;
     e.downX = pendingDownX;
     e.downY = pendingDownY;
     e.upX = upX;
@@ -100,6 +115,12 @@ void recordOutcome(int16_t upX, int16_t upY, int8_t tileSlot, const char* cardId
 
     head = (head + 1) % CAPACITY;
     if (filled < CAPACITY) filled++;
+}
+
+void noteFirstDrawIfPending() {
+    if (pendingDownMs != 0 && pendingFirstDrawMs == 0) {
+        pendingFirstDrawMs = millis();
+    }
 }
 
 void noteActionTarget(const char* cardId, const char* target) {
