@@ -386,6 +386,33 @@ instrumented for, captured on a live device running this fix, on the
 carried. `pio run -e desk_console` clean, same RAM/Flash as before
 (42.8%/26.8%).
 
+### Fixed, sixth pass — `otaBootLoopGuardTripped()`'s own streak counter had the same bug (Nexus 51747f1a)
+The `src/QA/ota.cpp` gap flagged (not fixed) two paragraphs up gets its own
+fix here. `s_otaSoftResetStreak` was `RTC_DATA_ATTR`, reloaded from its
+zero-initializer on every `ESP_RST_PANIC`/`ESP_RST_TASK_WDT`/
+`ESP_RST_INT_WDT`/`ESP_RST_WDT` reset — the exact four reasons
+`otaBootLoopGuardTripped()` exists to count. A real repeated-panic-during-
+OTA boot loop (the `cd67e722` bricking incident this guard was built after,
+Nexus 6c780ce2) could never trip it: each one of those resets wiped the
+streak back to 0 before the next boot's call could see it above 0. The
+guard only ever worked for a loop of clean `ESP.restart()` calls, which
+reports `ESP_RST_SW` and happens to get re-incremented by the same call
+site that reloads it.
+
+Same fix as the pass above: `s_otaSoftResetStreak` (and a new
+`s_otaRtcMagic`) are now `RTC_NOINIT_ATTR`, with
+`otaResetRtcStateIfColdBoot()` telling a true power-on/brownout's leftover
+garbage apart from a real mid-session streak before
+`otaBootLoopGuardTripped()` reads or writes the counter.
+
+`pio run -e desk_console` clean, same RAM/Flash as before (42.8%/26.8%).
+**Not hardware-verified** — this is the same safety-critical boot-loop
+code with real incident history (`71d79183`) as the backtrace-PC follow-up
+above, and needs a build/flash/verify cycle on real hardware (ideally an
+actual induced panic-during-OTA loop, not just a clean-reset smoke test)
+before it ships. Gate `96837327` (desk console public release) should see
+this land before release since it touches OTA safety margins.
+
 ## [2.5.0] — 2026-12-01
 
 This repo is a split of `BadgePiratesLLC/QACode_27` (private monorepo) into

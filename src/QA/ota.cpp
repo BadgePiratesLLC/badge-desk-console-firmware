@@ -255,13 +255,39 @@ void OTA::indicate_error_latest_version(){
 
 #pragma region Boot-loop guard
 
-// Counts consecutive SOFTWARE resets (esp_restart()) since the last real
-// power-on/brownout. RTC memory survives a software reset but is cleared by
-// an actual power cycle, so this naturally resets itself the moment someone
-// pulls power - unlike NVS, which would need its own explicit reset-on-
-// power-on logic to do the same thing.
-RTC_DATA_ATTR static uint8_t s_otaSoftResetStreak = 0;
+// Nexus 51747f1a (found during b6e31c9b/b9e2f27's Codex P2 review): this
+// used to be RTC_DATA_ATTR, which the ESP-IDF bootloader reloads from the
+// firmware image's zero-initializer on every reset that isn't a deep-sleep
+// wake - panic, task watchdog, interrupt watchdog, and plain WDT included,
+// not just a real power cycle. Those four are exactly the reset reasons
+// this streak exists to count, so the old code could never actually reach
+// kOtaMaxSoftResetStreak from that failure mode: each one of those resets
+// wiped s_otaSoftResetStreak back to 0 before otaBootLoopGuardTripped()
+// ran again. It only ever worked for a loop of clean ESP.restart() calls
+// (ESP_RST_SW), which also reloads RTC_DATA_ATTR but gets re-incremented by
+// the same call site before the reload matters here.
+//
+// RTC_NOINIT_ATTR is the attribute that genuinely isn't touched by any of
+// those reset types - nothing re-initializes it except a true power-on/
+// brownout, and even then it's leftover garbage rather than zeroed, which
+// is what s_otaRtcMagic is for: resetRtcStateIfColdBoot() uses it to tell
+// "freshly power-cycled, this garbage means nothing" apart from "mid-
+// session, this is a real streak" before otaBootLoopGuardTripped() reads
+// or writes s_otaSoftResetStreak. Same pattern as src/Hardware/ResetLog.cpp
+// (Nexus b6e31c9b/b9e2f27).
+constexpr uint32_t kOtaRtcMagic = 0x51747F1Au; // this ticket's id - memorable in a debugger dump
+RTC_NOINIT_ATTR static uint32_t s_otaRtcMagic;
+RTC_NOINIT_ATTR static uint8_t s_otaSoftResetStreak;
 static const uint8_t kOtaMaxSoftResetStreak = 3;
+
+// Must run before s_otaSoftResetStreak is read OR written this boot - see
+// the kOtaRtcMagic comment above. Only otaBootLoopGuardTripped() calls
+// this, once, first thing.
+static void otaResetRtcStateIfColdBoot() {
+    if (s_otaRtcMagic == kOtaRtcMagic) return;
+    s_otaRtcMagic = kOtaRtcMagic;
+    s_otaSoftResetStreak = 0;
+}
 
 // Returns true once 3+ consecutive software/panic/watchdog resets have
 // happened without an intervening power cycle - i.e. something at boot
@@ -279,6 +305,7 @@ static const uint8_t kOtaMaxSoftResetStreak = 3;
 // ESP_RST_PANIC the same way. Treat all three as "this boot ended itself
 // abnormally" for the purposes of the streak, not just the clean-restart case.
 static bool otaBootLoopGuardTripped() {
+    otaResetRtcStateIfColdBoot();
     esp_reset_reason_t reason = esp_reset_reason();
     if (reason == ESP_RST_SW || reason == ESP_RST_PANIC ||
         reason == ESP_RST_TASK_WDT || reason == ESP_RST_INT_WDT ||
