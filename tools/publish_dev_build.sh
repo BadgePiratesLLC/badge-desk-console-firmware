@@ -9,10 +9,10 @@
 # src/QA/ota.cpp and kOtaDevChannelMacs there, which must list the same MAC
 # passed here or the badge will ignore this build).
 #
-# This exists instead of the tag-push release flow
-# (.github/workflows/upload_firmware.yml) because that flow is meant for real
-# releases, reviewed and tagged, not rapid dev iteration. Run this locally
-# instead.
+# This exists for rapid dev iteration. Real releases are tagged, then signed
+# and published off CI with agent-repo ops/desk_console/ota_publish.mjs (the
+# tag workflow only builds an unsigned artifact, Nexus 6364bfce). Run this
+# locally.
 #
 # Requires, on whoever runs this (a human with real AWS/signing access --
 # agent identities are deliberately read-only on this bucket):
