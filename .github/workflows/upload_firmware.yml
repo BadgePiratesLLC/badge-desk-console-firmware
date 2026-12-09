@@ -1,70 +1,43 @@
-name: Build and Publish OTA Firmware
+name: Build Release Firmware (unsigned, not published)
 
-# Publishing is triggered by a TAG, not by merging to main.
+# Signing and publishing are OFF CI (agent-repo Nexus 6364bfce, 313afe17;
+# approved by Nivek 2026-12-07/08). This repo is public, has no branch or tag
+# protection, and a dozen accounts can push -- any of them could push a tag
+# that runs arbitrary workflow code next to a signing key. So CI never sees
+# the OTA signing key or bucket credentials, and no job runs on our own
+# hardware.
 #
-# Merging is how code lands; publishing is how firmware reaches badges. Tying
-# them together means every README fix republishes, and nobody can merge
-# groundwork without shipping it. A tag is an explicit, reviewable decision to
-# release, and it gives every published image a permanent git reference.
-#
-# Release: bump BADGE_VERSION, add a CHANGELOG entry, merge, then
-#   git tag v2.5.0 && git push origin v2.5.0
+# Release path (DESK-N16R2):
+#   1. bump BADGE_VERSION, add a CHANGELOG entry, merge, tag v<version>
+#   2. this workflow builds the tag on a GitHub-hosted runner and attaches the
+#      UNSIGNED firmware.bin + version as an artifact (sha256 cross-check only)
+#   3. an operator builds, signs and publishes from the release host with
+#      agent-repo ops/desk_console/ota_publish.mjs --pubkey-header, which also
+#      runs the no-OTA preflight (ops/ota/publish_preflight.mjs, Nexus 1768e359)
+#      against every unit in the CMDB before anything touches the bucket.
 
 on:
   push:
     tags:
       - 'v*'
 
+permissions:
+  contents: read
+
 jobs:
-  # OTA publish preflight (agent-repo Nexus 1768e359, incident cd67e722). On
-  # 11-30, DESK-N16R2 2.4.8 was published while the desk console ran 2.4.5;
-  # 2.4.5-2.4.8 cannot take an OTA (NetWatchdog TWDT panics mid-download,
-  # 608d1576) and it boot-looped until hand-flashed over USB.
-  #
-  # Before anything is built or published, GET every unit the CMDB (Cortex
-  # assets) knows on this line and REFUSE if one runs a version inside the
-  # checked-in no-OTA ranges (agent-repo ops/ota/no_ota_ranges.json). An
-  # unreachable unit is a WARN (annotated), never a silent pass. The script and
-  # ranges come from the runner host's agent-repo clone; missing => fail closed.
-  # A tag push has no override input: to publish past a refusal, use QACode_27's
-  # dispatch (no_ota_override=<ticket>) or agent-repo ota_publish.mjs
-  # --override-no-ota <ticket>.
-  preflight:
-    runs-on: [self-hosted, localllm]
+  build:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Resolve OTA line + version
-        id: manifest
-        run: python write_version.py desk_console
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-      - name: No-OTA preflight
-        env:
-          CODE_NAME: ${{ steps.manifest.outputs.code_name }}
-          VERSION: ${{ steps.manifest.outputs.version }}
-        run: |
-          set -euo pipefail
-          PF="$HOME/Code/agent-repo/ops/ota/publish_preflight.mjs"
-          if [ ! -f "$PF" ]; then
-            echo "::error::$PF missing on the runner host -- refusing to publish without the no-OTA preflight"
-            exit 1
-          fi
-          echo "agent-repo @ $(git -C "$HOME/Code/agent-repo" log -1 --format='%h %cd' --date=iso)"
-          node "$PF" --line "$CODE_NAME" --target-version "$VERSION" --github-summary
-
-  build-and-publish:
-    needs: preflight
-    # Self-hosted macOS runner on localllm, same as QACode_27 (this repo's
-    # firmware lines originally lived there before the split, Nexus 1d01c372).
-    runs-on: [self-hosted, localllm]
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: PlatformIO version
-        run: pio --version
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
 
       - name: Build firmware
         run: pio run -e desk_console
@@ -73,61 +46,26 @@ jobs:
         id: manifest
         run: python write_version.py desk_console
 
-      # Sign the final binary (Nexus 4ad13f5e / 4e6cc6f3 in QACode_27). Every
-      # desk console on firmware new enough to run src/QA/ota.cpp's signature
-      # check will refuse any image without a matching firmware.bin.sig. Fail
-      # closed: no key secret, no publish.
-      - name: Sign firmware
-        env:
-          OTA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.OTA_SIGNING_PRIVATE_KEY_PEM }}
-        run: |
-          set -euo pipefail
-          if [ -z "${OTA_SIGNING_PRIVATE_KEY_PEM:-}" ]; then
-            echo "::error::OTA_SIGNING_PRIVATE_KEY_PEM secret is not set -- refusing to publish an unsigned image badges will reject"
-            exit 1
-          fi
-          python3 tools/sign_firmware.py .pio/build/desk_console/firmware.bin
-
       - name: Verify artifacts exist
         run: |
           set -euo pipefail
-          for f in .pio/build/desk_console/firmware.bin .pio/build/desk_console/firmware.bin.sig .pio/build/desk_console/version; do
+          for f in .pio/build/desk_console/firmware.bin .pio/build/desk_console/version; do
             if [ ! -s "$f" ]; then
               echo "::error::Expected artifact missing or empty: $f"
               exit 1
             fi
           done
-          echo "firmware.bin: $(wc -c < .pio/build/desk_console/firmware.bin | tr -d ' ') bytes"
+          echo "firmware.bin sha256: $(sha256sum .pio/build/desk_console/firmware.bin | cut -d' ' -f1)"
           echo "version: $(cat .pio/build/desk_console/version)"
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
+      - name: Upload unsigned build
+        uses: actions/upload-artifact@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-east-1
-
-      # DESK-N16R2 is this firmware line's own S3 prefix (BadgeVersion.h's
-      # BADGE_CODE_NAME_OVERRIDE) -- it can never collide with QACode_27's
-      # QA-N16R2 conference-badge namespace.
-      - name: Publish firmware and manifest
-        env:
-          CODE_NAME: ${{ steps.manifest.outputs.code_name }}
-          VERSION: ${{ steps.manifest.outputs.version }}
-        run: |
-          set -euo pipefail
-          if [ -z "${CODE_NAME:-}" ]; then
-            echo "::error::code_name was not set by write_version.py"
-            exit 1
-          fi
-          if [ "$CODE_NAME" = "." ] || [[ "$CODE_NAME" == *"/"* ]]; then
-            echo "::error::Refusing to publish to the bucket root or a nested path: '$CODE_NAME'"
-            exit 1
-          fi
-          aws s3 cp .pio/build/desk_console/firmware.bin.sig "s3://bpotaupdates/${CODE_NAME}/firmware.bin.sig"
-          aws s3 cp .pio/build/desk_console/firmware.bin "s3://bpotaupdates/${CODE_NAME}/firmware.bin"
-          aws s3 cp .pio/build/desk_console/version      "s3://bpotaupdates/${CODE_NAME}/version"
-          echo "Published ${CODE_NAME} version ${VERSION}"
+          name: desk_console-unsigned-${{ steps.manifest.outputs.version }}
+          path: |
+            .pio/build/desk_console/firmware.bin
+            .pio/build/desk_console/version
+          retention-days: 30
 
       - name: Summary
         env:
@@ -135,10 +73,12 @@ jobs:
           VERSION: ${{ steps.manifest.outputs.version }}
         run: |
           {
-            echo "### OTA published"
+            echo "### Built (unsigned, NOT published)"
             echo ""
             echo "| | |"
             echo "|---|---|"
             echo "| Line | \`${CODE_NAME}\` |"
             echo "| Version | \`${VERSION}\` |"
+            echo ""
+            echo "Sign + publish off CI: agent-repo ops/desk_console/ota_publish.mjs"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -14,9 +14,9 @@ Usage:
 
 The private key is read from the OTA_SIGNING_PRIVATE_KEY_PEM env var (set
 this from the skippy-secret entry "badge_ota_signing_key", field
-private_key_pem - or from a CI secret of the same name once that's wired
-up). It is never written to disk by this script and must never be
-committed to this repo.
+private_key_pem). Signing is off CI by decision (agent-repo Nexus 6364bfce):
+never add this as a GitHub Actions secret. It is never written to disk by
+this script and must never be committed to this repo.
 
 Needs: openssl on PATH. No third-party Python packages.
 """

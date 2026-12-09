@@ -11,7 +11,7 @@ jobs:
     # GitHub-hosted (agent-repo Nexus 313afe17). This job runs on
     # pull_request in a PUBLIC repo, and `platformio run` executes the PR's
     # own build scripts -- it must never reach the self-hosted localllm
-    # runner. Only the tag-triggered upload_firmware.yml stays self-hosted.
+    # runner. No workflow here runs self-hosted any more (Nexus 6364bfce).
     runs-on: ubuntu-latest
     permissions:
       contents: read
