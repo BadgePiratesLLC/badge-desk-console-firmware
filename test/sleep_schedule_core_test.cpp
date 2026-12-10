@@ -4,8 +4,8 @@
 // builds with a stock g++/clang++ and runs in CI without the PlatformIO
 // toolchain:
 //
-//   g++ -std=c++17 -I include -o /tmp/sleep_schedule_core_test \
-//       test/sleep_schedule_core_test.cpp src/Console/SleepScheduleCore.cpp
+//   g++ -std=c++17 -I include -o /tmp/sleep_schedule_core_test
+//     test/sleep_schedule_core_test.cpp src/Console/SleepScheduleCore.cpp
 //   /tmp/sleep_schedule_core_test
 //
 // Covers: midnight-crossing window membership (including both boundaries),
