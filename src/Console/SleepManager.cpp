@@ -13,31 +13,14 @@ namespace {
 
 constexpr const char* kNamespace = "sleep";
 constexpr uint32_t kDimDurationMs = 30000; // "dim to about 20% for 30s" before full off
-constexpr uint32_t kNightWakeMs = 60000;   // "a tap still wakes it for 1 min" during the night window
+constexpr uint32_t kNightWakeMs = 60000;   // fallback wake window if idleTimeoutMin is 0
+
+SleepScheduleCore::Settings cfg;
+SleepScheduleCore::RuntimeState rt;
+uint8_t brightnessPct = 100;
+
 constexpr uint8_t kValidTimeouts[] = {0, 1, 5, 15, 30, 60};
 constexpr size_t kValidTimeoutCount = sizeof(kValidTimeouts) / sizeof(kValidTimeouts[0]);
-
-enum class State { Awake, Dimmed, Off };
-
-State state = State::Awake;
-uint32_t lastActivityMs = 0;
-uint32_t dimStartedMs = 0;
-// 0 = no active night override; otherwise the millis() deadline a
-// night-window wake (triggered by a tap) stays awake until, regardless of
-// further activity — see tick()'s Awake/night branch.
-uint32_t nightOverrideUntilMs = 0;
-// True iff the current Dimmed/Off state was entered because of the night
-// schedule rather than the idle timeout. Lets tick() tell the two apart so
-// a night-induced sleep can clear itself the instant the window ends,
-// without waiting for a tap — an idle-timeout sleep never does that.
-bool offDueToNight = false;
-
-Mode currentMode = Mode::Timeout; // overwritten by loadPrefs()/migration below
-uint8_t idleTimeoutMin = 15; // ticket default
-uint8_t brightnessPct = 100;
-bool nightEnabled = false;
-uint8_t nightStartH = 22; // Nexus 5dfe58df default: day 07:00-22:00
-uint8_t nightEndH = 7;
 
 uint8_t snapToValidTimeout(uint8_t minutes) {
     uint8_t best = kValidTimeouts[0];
@@ -53,58 +36,54 @@ uint8_t snapToValidTimeout(uint8_t minutes) {
     return best;
 }
 
-bool inNightWindowImpl() {
-    if (currentMode != Mode::Schedule || nightStartH == nightEndH) return false;
-    int hour;
-    // Clock not synced yet: never force the screen off on a bogus
-    // pre-epoch "midnight" — see ConsoleClock::currentHour24()'s own doc.
-    if (!ConsoleClock::currentHour24(hour)) return false;
-    if (nightStartH < nightEndH) return hour >= nightStartH && hour < nightEndH;
-    return hour >= nightStartH || hour < nightEndH; // wraps midnight, e.g. 23 -> 7
-}
-
-void enterDim(uint32_t now) {
-    state = State::Dimmed;
-    dimStartedMs = now;
-    // "dim to about 20%" — if the configured awake brightness is already
-    // at or below that, halve it instead so there's still a visible step
-    // down before the full off that follows.
-    uint8_t dimPct = brightnessPct <= 20 ? brightnessPct / 2 : 20;
-    if (dimPct == 0) dimPct = 1;
-    Backlight_Module::setPercent(dimPct);
-}
-
-void enterOff() {
-    state = State::Off;
-    Backlight_Module::setPercent(0);
+void applyAction(SleepScheduleCore::Action action) {
+    switch (action) {
+        case SleepScheduleCore::Action::EnterDim: {
+            // "dim to about 20%" — if the configured awake brightness is
+            // already at or below that, halve it instead so there's still
+            // a visible step down before the full off that follows.
+            uint8_t dimPct = brightnessPct <= 20 ? brightnessPct / 2 : 20;
+            if (dimPct == 0) dimPct = 1;
+            Backlight_Module::setPercent(dimPct);
+            break;
+        }
+        case SleepScheduleCore::Action::EnterOff:
+            Backlight_Module::setPercent(0);
+            break;
+        case SleepScheduleCore::Action::WakeToAwake:
+            Backlight_Module::setPercent(brightnessPct);
+            break;
+        case SleepScheduleCore::Action::None:
+            break;
+    }
 }
 
 void loadPrefs() {
     Preferences prefs;
     prefs.begin(kNamespace, true);
-    idleTimeoutMin = snapToValidTimeout(prefs.getUChar("idleMin", 15));
+    cfg.idleTimeoutMin = snapToValidTimeout(prefs.getUChar("idleMin", 15));
     brightnessPct = prefs.getUChar("brightPct", 100);
-    nightEnabled = prefs.getBool("nightOn", false);
-    nightStartH = prefs.getUChar("nightStart", 22);
-    nightEndH = prefs.getUChar("nightEnd", 7);
+    bool legacyNightEnabled = prefs.getBool("nightOn", false);
+    cfg.nightStartH = prefs.getUChar("nightStart", 22);
+    cfg.nightEndH = prefs.getUChar("nightEnd", 7);
     bool hasModeKey = prefs.isKey("mode");
     uint8_t rawMode = prefs.getUChar("mode", 0);
     prefs.end();
     if (brightnessPct < 1) brightnessPct = 1;
     if (brightnessPct > 100) brightnessPct = 100;
-    if (nightStartH > 23) nightStartH = 23;
-    if (nightEndH > 23) nightEndH = 7;
+    if (cfg.nightStartH > 23) cfg.nightStartH = 23;
+    if (cfg.nightEndH > 23) cfg.nightEndH = 7;
 
     if (hasModeKey) {
-        currentMode = rawMode <= (uint8_t)Mode::Schedule ? (Mode)rawMode : Mode::Timeout;
+        cfg.mode = rawMode <= (uint8_t)Mode::Schedule ? (Mode)rawMode : Mode::Timeout;
     } else {
         // Migration for a badge that already had settings from before this
         // ticket (Nexus 5532d64a's independent toggles): infer the mode
         // that reproduces its old behavior rather than silently resetting
         // everyone to Timeout.
-        if (nightEnabled) currentMode = Mode::Schedule;
-        else if (idleTimeoutMin == 0) currentMode = Mode::AlwaysOn;
-        else currentMode = Mode::Timeout;
+        if (legacyNightEnabled) cfg.mode = Mode::Schedule;
+        else if (cfg.idleTimeoutMin == 0) cfg.mode = Mode::AlwaysOn;
+        else cfg.mode = Mode::Timeout;
     }
 }
 
@@ -136,14 +115,18 @@ void handleSleepConfigGet() {
     if (!AuthToken::requireValid(server)) return;
 
     JsonDocument doc;
-    doc["mode"] = modeToString(currentMode);
-    doc["idleTimeoutMin"] = idleTimeoutMin;
+    doc["mode"] = modeToString(cfg.mode);
+    doc["idleTimeoutMin"] = cfg.idleTimeoutMin;
     doc["brightnessPct"] = brightnessPct;
-    doc["nightEnabled"] = nightEnabled;
-    doc["nightStartHour"] = nightStartH;
-    doc["nightEndHour"] = nightEndH;
-    doc["asleep"] = state != State::Awake;
-    doc["backlightOff"] = state == State::Off;
+    // Nexus 5dfe58df follow-up: "nightEnabled" no longer gates anything —
+    // the window is always enforced once configured. Reported here as
+    // "is a real (non-degenerate) window configured" so this field stays
+    // truthful for the /sleep-config back-compat shape.
+    doc["nightEnabled"] = cfg.nightStartH != cfg.nightEndH;
+    doc["nightStartHour"] = cfg.nightStartH;
+    doc["nightEndHour"] = cfg.nightEndH;
+    doc["asleep"] = rt.state != SleepScheduleCore::BacklightState::Awake;
+    doc["backlightOff"] = rt.state == SleepScheduleCore::BacklightState::Off;
 
     String out;
     serializeJson(doc, out);
@@ -164,12 +147,12 @@ void handleSleepConfigPost() {
         return;
     }
 
-    setIdleTimeoutMinutes(doc["idleTimeoutMin"] | idleTimeoutMin);
+    setIdleTimeoutMinutes(doc["idleTimeoutMin"] | cfg.idleTimeoutMin);
     setBrightnessPercent(doc["brightnessPct"] | brightnessPct);
     setNightSchedule(
-        doc["nightEnabled"] | nightEnabled,
-        doc["nightStartHour"] | nightStartH,
-        doc["nightEndHour"] | nightEndH);
+        doc["nightEnabled"] | (cfg.nightStartH != cfg.nightEndH),
+        doc["nightStartHour"] | cfg.nightStartH,
+        doc["nightEndHour"] | cfg.nightEndH);
 
     // Applied last so an explicit "mode" field always wins over whatever
     // setNightSchedule()'s legacy nightEnabled inference just did above.
@@ -186,9 +169,8 @@ void handleSleepConfigPost() {
 void begin(uint8_t blPin) {
     Backlight_Module::begin(blPin);
     loadPrefs();
-    state = State::Awake;
-    lastActivityMs = millis();
-    nightOverrideUntilMs = 0;
+    rt = SleepScheduleCore::RuntimeState{};
+    rt.lastActivityMs = millis();
     Backlight_Module::setPercent(brightnessPct);
 
     UsageServer::httpServer().on("/sleep-config", HTTP_GET, handleSleepConfigGet);
@@ -197,132 +179,62 @@ void begin(uint8_t blPin) {
 
 void tick() {
     uint32_t now = millis();
-
-    if (state == State::Off || state == State::Dimmed) {
-        // A night-induced sleep clears itself the moment the window ends —
-        // the schedule means "dark during these hours," not "dark until
-        // someone taps it." An idle-timeout sleep (offDueToNight == false)
-        // is unaffected and still waits for a tap.
-        if (offDueToNight && !inNightWindowImpl()) {
-            offDueToNight = false;
-            state = State::Awake;
-            lastActivityMs = now;
-            nightOverrideUntilMs = 0;
-            Backlight_Module::setPercent(brightnessPct);
-            return;
-        }
-    }
-
-    if (state == State::Off) return; // waiting for a touch; nothing to drive
-
-    if (state == State::Dimmed) {
-        if (now - dimStartedMs >= kDimDurationMs) enterOff();
-        return;
-    }
-
-    // state == Awake. Mode::AlwaysOn never dims, period — not even at
-    // night, and not from idling — so there's nothing left to check.
-    if (currentMode == Mode::AlwaysOn) return;
-
-    if (currentMode == Mode::Schedule) {
-        bool night = inNightWindowImpl();
-        bool nightOverrideActive = night && nightOverrideUntilMs != 0;
-
-        if (nightOverrideActive) {
-            if ((int32_t)(now - nightOverrideUntilMs) >= 0) {
-                offDueToNight = true;
-                enterDim(now);
-            }
-            return;
-        }
-        if (night) {
-            // Night window just started (or the prior wake override already
-            // elapsed above) with no fresh tap to extend it — screen goes
-            // dark for the night "regardless of activity", no idle grace.
-            offDueToNight = true;
-            enterDim(now);
-        }
-        // Daytime in Schedule mode behaves exactly like AlwaysOn: no idle
-        // timeout applies, so Kevin's desk console doesn't go dark on him
-        // mid-afternoon just because idleTimeoutMin is also set for the
-        // nightly wake window.
-        return;
-    }
-
-    // currentMode == Mode::Timeout
-    if (idleTimeoutMin == 0) return; // "Never" (shouldn't happen — UI maps this to AlwaysOn — but stay safe)
-    uint32_t timeoutMs = (uint32_t)idleTimeoutMin * 60000UL;
-    if (now - lastActivityMs >= timeoutMs) {
-        offDueToNight = false;
-        enterDim(now);
-    }
+    int hour = 0;
+    bool synced = ConsoleClock::currentHour24(hour);
+    applyAction(SleepScheduleCore::tick(cfg, rt, now, hour, synced, kDimDurationMs));
 }
 
 void noteActivity() {
     uint32_t now = millis();
-    lastActivityMs = now;
-    bool wasAsleep = state != State::Awake;
-    state = State::Awake;
-    if (wasAsleep) {
-        // Only the tap that actually wakes the badge grants the
-        // night-window override deadline. Further activity while already
-        // awake during that window must NOT push the deadline out again,
-        // or the screen would stay lit indefinitely under repeated taps —
-        // "regardless of activity" is the whole point of the schedule.
-        // Nexus 5dfe58df: the window length is idleTimeoutMinutes()
-        // (default 15 min), not a fixed 60s — it's the same "timeout"
-        // value Mode::Timeout uses, just applied to the post-wake grace
-        // period instead of the idle-to-sleep period.
-        offDueToNight = false;
-        Backlight_Module::setPercent(brightnessPct);
-        uint32_t wakeMs = idleTimeoutMin > 0 ? (uint32_t)idleTimeoutMin * 60000UL : kNightWakeMs;
-        nightOverrideUntilMs = inNightWindowImpl() ? now + wakeMs : 0;
-    }
+    int hour = 0;
+    bool synced = ConsoleClock::currentHour24(hour);
+    bool wasAsleep = SleepScheduleCore::noteActivity(cfg, rt, now, hour, synced, kNightWakeMs);
+    if (wasAsleep) Backlight_Module::setPercent(brightnessPct);
 }
 
-bool isAsleep() { return state != State::Awake; }
-bool isBacklightOff() { return state == State::Off; }
+bool isAsleep() { return rt.state != SleepScheduleCore::BacklightState::Awake; }
+bool isBacklightOff() { return rt.state == SleepScheduleCore::BacklightState::Off; }
 
 void setMode(Mode newMode) {
-    currentMode = newMode;
-    nightEnabled = (newMode == Mode::Schedule); // keep the legacy /sleep-config field truthful
+    cfg.mode = newMode;
     Preferences prefs;
     prefs.begin(kNamespace, false);
     prefs.putUChar("mode", (uint8_t)newMode);
-    prefs.putBool("nightOn", nightEnabled);
     prefs.end();
 
     // Switching modes is itself activity — e.g. picking AlwaysOn from a
     // dimmed Timeout screen must light it back up immediately rather than
-    // waiting for tick() to notice on its next pass, and switching INTO
-    // Schedule must not inherit a stale night override deadline from
-    // whatever mode was active a moment ago.
-    offDueToNight = false;
-    nightOverrideUntilMs = 0;
-    if (newMode == Mode::AlwaysOn || state != State::Awake) {
-        state = State::Awake;
-        lastActivityMs = millis();
+    // waiting for tick() to notice on its next pass. Nexus 5dfe58df
+    // follow-up: this used to also force-clear the night-enabled flag,
+    // which is exactly what let a mode switch away from Schedule silently
+    // disable the night window from then on — setMode() no longer touches
+    // night settings at all; only setNightSchedule() does.
+    rt.offDueToNight = false;
+    rt.nightOverrideUntilMs = 0;
+    if (newMode == Mode::AlwaysOn || rt.state != SleepScheduleCore::BacklightState::Awake) {
+        rt.state = SleepScheduleCore::BacklightState::Awake;
+        rt.lastActivityMs = millis();
         Backlight_Module::setPercent(brightnessPct);
     }
 }
 
-Mode mode() { return currentMode; }
+Mode mode() { return cfg.mode; }
 
 void setIdleTimeoutMinutes(uint8_t minutes) {
-    idleTimeoutMin = snapToValidTimeout(minutes);
+    cfg.idleTimeoutMin = snapToValidTimeout(minutes);
     Preferences prefs;
     prefs.begin(kNamespace, false);
-    prefs.putUChar("idleMin", idleTimeoutMin);
+    prefs.putUChar("idleMin", cfg.idleTimeoutMin);
     prefs.end();
 }
 
-uint8_t idleTimeoutMinutes() { return idleTimeoutMin; }
+uint8_t idleTimeoutMinutes() { return cfg.idleTimeoutMin; }
 
 void setBrightnessPercent(uint8_t percent, bool persist) {
     if (percent < 1) percent = 1;
     if (percent > 100) percent = 100;
     brightnessPct = percent;
-    if (state == State::Awake) Backlight_Module::setPercent(brightnessPct);
+    if (rt.state == SleepScheduleCore::BacklightState::Awake) Backlight_Module::setPercent(brightnessPct);
     if (persist) {
         Preferences prefs;
         prefs.begin(kNamespace, false);
@@ -334,22 +246,31 @@ void setBrightnessPercent(uint8_t percent, bool persist) {
 uint8_t brightnessPercent() { return brightnessPct; }
 
 void setNightSchedule(bool enabled, uint8_t startHour24, uint8_t endHour24) {
-    nightEnabled = enabled;
-    nightStartH = startHour24 > 23 ? 23 : startHour24;
-    nightEndH = endHour24 > 23 ? 23 : endHour24;
+    // Nexus 5dfe58df follow-up: `enabled` no longer gates the window (see
+    // SleepManager.h) — the only way to make the window inactive is a
+    // degenerate start==end, same rule inNightWindow() already applies.
+    // An explicit enabled=false here (back-compat /sleep-config shape)
+    // collapses to that degenerate form rather than tracking a second,
+    // separately-stored flag the mode-switch bug showed is too easy to
+    // leave stale.
+    uint8_t startH = startHour24 > 23 ? 23 : startHour24;
+    uint8_t endH = endHour24 > 23 ? 23 : endHour24;
+    if (!enabled) endH = startH;
+    cfg.nightStartH = startH;
+    cfg.nightEndH = endH;
     Preferences prefs;
     prefs.begin(kNamespace, false);
-    prefs.putBool("nightOn", nightEnabled);
-    prefs.putUChar("nightStart", nightStartH);
-    prefs.putUChar("nightEnd", nightEndH);
+    prefs.putBool("nightOn", enabled); // legacy key, read only by loadPrefs()'s pre-mode-picker migration path
+    prefs.putUChar("nightStart", cfg.nightStartH);
+    prefs.putUChar("nightEnd", cfg.nightEndH);
     prefs.end();
 
     // Back-compat for /sleep-config callers (and the badge-console-host
     // "night mode" remote per the original 5532d64a comment) that still
     // speak the old enabled/disabled shape rather than the new mode
-    // picker: flipping this switch has to actually change behavior, so it
-    // drives the mode too. A caller that also sets mode explicitly in the
-    // same request (new UI) just overwrites this right back.
+    // picker: flipping this switch still moves the mode picker too, so a
+    // caller who only ever used the old shape still sees a sensible
+    // daytime behavior (AlwaysOn-like while configuring a schedule).
     //
     // Only call setMode() when the mode is actually changing — setMode()
     // unconditionally clears any in-progress night wake override, so if a
@@ -358,16 +279,20 @@ void setNightSchedule(bool enabled, uint8_t startHour24, uint8_t endHour24) {
     // the night, re-asserting "enabled=true" here must not cut that wake
     // window short (Nexus 5dfe58df QA finding).
     if (enabled) {
-        if (currentMode != Mode::Schedule) setMode(Mode::Schedule);
-    } else if (currentMode == Mode::Schedule) {
+        if (cfg.mode != Mode::Schedule) setMode(Mode::Schedule);
+    } else if (cfg.mode == Mode::Schedule) {
         setMode(Mode::Timeout);
     }
 }
 
-bool nightScheduleEnabled() { return nightEnabled; }
-uint8_t nightScheduleStartHour() { return nightStartH; }
-uint8_t nightScheduleEndHour() { return nightEndH; }
+bool nightScheduleEnabled() { return cfg.nightStartH != cfg.nightEndH; }
+uint8_t nightScheduleStartHour() { return cfg.nightStartH; }
+uint8_t nightScheduleEndHour() { return cfg.nightEndH; }
 
-bool inNightWindow() { return inNightWindowImpl(); }
+bool inNightWindow() {
+    int hour = 0;
+    bool synced = ConsoleClock::currentHour24(hour);
+    return SleepScheduleCore::inNightWindow(cfg, hour, synced);
+}
 
 } // namespace SleepManager

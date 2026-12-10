@@ -18,6 +18,17 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      # Pure-logic schedule tests (Nexus 5dfe58df follow-up) — no Arduino/
+      # ESP32 toolchain needed, so this runs in seconds, before the much
+      # slower PlatformIO build below even starts.
+      - name: Sleep schedule core unit tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I include \
+            -o /tmp/sleep_schedule_core_test \
+            test/sleep_schedule_core_test.cpp src/Console/SleepScheduleCore.cpp
+          /tmp/sleep_schedule_core_test
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:

@@ -2095,18 +2095,24 @@ void CardApp::buildSleepSettings() {
     snprintf(pctBuf, sizeof(pctBuf), "%u%%", SleepManager::brightnessPercent());
     lv_label_set_text(sleepBrightnessValueLabel, pctBuf);
 
-    // --- Sleep timeout --- visible for Mode::Timeout (how long idle before
-    // dark) and Mode::Schedule (how long a night wake-tap stays lit) —
-    // hidden entirely for Mode::AlwaysOn. See refreshSleepSettingsStyles().
+    // --- Sleep timeout --- always shown now (Nexus 5dfe58df follow-up):
+    // the night window applies in every mode, and this is how long a
+    // night wake-tap stays lit before it goes dark again, so it matters
+    // even in Mode::AlwaysOn now. It's still ignored for DAYTIME dimming
+    // in AlwaysOn/Schedule — see refreshSleepSettingsStyles()'s label, not
+    // its visibility.
     sleepTimeoutSection = buildSettingsSection(sleepContainer, "SLEEP TIMEOUT");
     sleepTimeoutDropdown = lv_dropdown_create(sleepTimeoutSection);
     lv_obj_set_width(sleepTimeoutDropdown, lv_pct(100));
     lv_dropdown_set_options(sleepTimeoutDropdown, "Never\n1 min\n5 min\n15 min\n30 min\n60 min");
     lv_obj_add_event_cb(sleepTimeoutDropdown, sleepTimeoutChangedHandler, LV_EVENT_VALUE_CHANGED, this);
 
-    // --- Night schedule hours --- only meaningful (and only shown) for
-    // Mode::Schedule; the mode dropdown above is what turns the schedule
-    // on/off now, so there's no separate enable switch here anymore.
+    // --- Night schedule hours --- Nexus 5dfe58df follow-up: the window
+    // these hours define now applies regardless of the mode above, so
+    // it's always shown rather than only in Mode::Schedule. Picking
+    // Schedule from the mode dropdown is still the quickest way to land
+    // here for the first time, but AlwaysOn/Timeout consoles can edit
+    // their night hours too now.
     sleepNightSection = buildSettingsSection(sleepContainer, "NIGHT SCHEDULE");
 
     lv_obj_t* hoursRow = lv_obj_create(sleepNightSection);
@@ -2159,17 +2165,13 @@ void CardApp::refreshSleepSettingsStyles() {
         lv_dropdown_set_selected(sleepModeDropdown, (uint16_t)mode);
     }
 
-    // Timeout section only matters outside AlwaysOn — Schedule mode still
-    // uses it (as the night wake-tap duration), AlwaysOn ignores it.
-    if (sleepTimeoutSection) {
-        if (mode == SleepManager::Mode::AlwaysOn) lv_obj_add_flag(sleepTimeoutSection, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_clear_flag(sleepTimeoutSection, LV_OBJ_FLAG_HIDDEN);
-    }
-    // Night hours only matter, and only show, in Schedule mode.
-    if (sleepNightSection) {
-        if (mode == SleepManager::Mode::Schedule) lv_obj_clear_flag(sleepNightSection, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(sleepNightSection, LV_OBJ_FLAG_HIDDEN);
-    }
+    // Nexus 5dfe58df follow-up: both sections are always relevant now —
+    // the night window (and the post-tap timeout within it) applies
+    // regardless of mode, not just in Mode::Schedule. `mode` is still
+    // read above for the dropdown's own selection; nothing below hides on
+    // it anymore.
+    if (sleepTimeoutSection) lv_obj_clear_flag(sleepTimeoutSection, LV_OBJ_FLAG_HIDDEN);
+    if (sleepNightSection) lv_obj_clear_flag(sleepNightSection, LV_OBJ_FLAG_HIDDEN);
 
     if (sleepBrightnessSlider && !lv_obj_has_state(sleepBrightnessSlider, LV_STATE_PRESSED)) {
         uint8_t pct = SleepManager::brightnessPercent();
@@ -2247,13 +2249,13 @@ void CardApp::sleepTimeoutChangedHandler(lv_event_t* e) {
     }
 }
 
-// Shared by the enable switch and both hour dropdowns — whichever fired,
 // Shared by both hour dropdowns — reads both and writes the whole
 // schedule, which is simpler and no less correct than two separate
-// partial-update handlers. Always passes enabled=true: this section is
-// only visible/interactive while Mode::Schedule is already selected (see
-// refreshSleepSettingsStyles()), so editing an hour here never needs to
-// also flip the mode.
+// partial-update handlers. Always passes enabled=true — Nexus 5dfe58df
+// follow-up: the night window applies regardless of mode now, so this
+// never needs to flip the mode to make the new hours take effect, but it
+// still nudges Schedule mode on if nothing else is selected, same as
+// before.
 void CardApp::sleepNightChangedHandler(lv_event_t* e) {
     CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
     if (!self) return;
