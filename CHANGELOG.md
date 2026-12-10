@@ -55,6 +55,34 @@ round 2 is ported too.
 
 ---
 
+## [2.6.0] — 2026-12-10
+
+### Fixed (Nexus 5dfe58df follow-up — Kevin 12-10 live-use report)
+- **Night schedule now wins at night regardless of mode.** Kevin: "if I
+  turn off screen saver it works.. but works too well.. it stays on
+  through the Night also.. I want it to always go to sleep at the night
+  time setting.. and actually turn on at end.." Root cause: the night
+  window only ever applied in `Mode::Schedule`, and `setMode()` cleared
+  the night-enabled flag outright the instant a different mode (e.g.
+  AlwaysOn, "screensaver off") was picked — so turning off the daytime
+  idle timeout silently turned off the whole night schedule too.
+  `SleepManager`'s decision logic moved into a new, Arduino-free
+  `Console/SleepScheduleCore` (unit tested — `test/sleep_schedule_core_test.cpp`,
+  covers midnight-crossing windows, mode-independence of the night
+  override, a reboot landing inside the night window, and night-end
+  auto-wake with no tap); the night window is now active whenever
+  `nightStartHour != nightEndHour`, independent of `mode()`, and
+  `setMode()` no longer touches night settings at all. A tap at night
+  still only wakes it for `idleTimeoutMinutes()` before it goes dark
+  again, now in every mode, not just Schedule. Self-heals via this OTA
+  alone — Kevin's console already has its night hours (22:00-07:00)
+  persisted; only the mode-coupling that was ignoring them is gone.
+- On-badge Settings: the SLEEP TIMEOUT and NIGHT SCHEDULE sections are no
+  longer hidden based on the selected mode, since both now apply
+  regardless of mode.
+
+---
+
 ## [2.5.9] — 2026-12-06
 
 ### Fixed (Nexus b978dcc8 — DoD item 1)
