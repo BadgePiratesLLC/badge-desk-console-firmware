@@ -55,6 +55,14 @@ round 2 is ported too.
 
 ---
 
+## [2.6.1] — 2026-12-11
+
+### Changed (Nexus d2f116ae)
+- Version bump only. The code is identical to 2.6.0. This release is the test
+  vehicle for the night-window auto-install (`maybeAutoInstall()` in
+  `src/Console/OtaWorker.cpp`). A console on 2.6.0 should install it
+  unattended inside its night window, with no tap and no host `/ota-update`.
+
 ## [2.6.0] — 2026-12-10
 
 ### Fixed (Nexus 5dfe58df follow-up — Kevin 12-10 live-use report)
