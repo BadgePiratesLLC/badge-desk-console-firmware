@@ -182,6 +182,18 @@ void OTA::indicate_restarting(){
     tft.drawString("Restarting...", w / 2, tft.height() / 2);
 }
 
+// Nexus 81b2e91a: arduino-esp32 gives WiFiClientSecure a 120 s TLS handshake
+// timeout by default. NetWatchdog arms a 20 s task watchdog on loop()'s task
+// before setup() reaches the boot-time OTA check, so on a weak signal a slow
+// handshake (or DNS retry) outlasted the watchdog and the console restarted
+// mid-check (seen on the spare CC13, phase boot:ota, 2026-12-30). Every client
+// here now gives up after kTlsHandshakeTimeoutS, which keeps a failed check a
+// "continue boot" outcome instead of a watchdog restart. The remaining
+// unbounded step is DNS (lwIP retries ~15 s); the 20 s watchdog is left alone
+// on purpose (re-initialising it from here is not something the pinned IDF
+// guarantees), and otaBootLoopGuardTripped() still stops a repeat.
+constexpr unsigned long kTlsHandshakeTimeoutS = 8;
+
 namespace {
 // Separate from NVS namespaces used elsewhere (wifi_cfg, cards_cfg) -
 // see WiFiProvisioning.cpp's kNamespace comment for why each persisted
@@ -388,6 +400,7 @@ int OTA::getAvailableVersion() {
     // cryptographic signature check in otaDownloadVerifyAndFlash() below.
     WiFiClientSecure client;
     client.setInsecure();
+    client.setHandshakeTimeout(kTlsHandshakeTimeoutS);
     HTTPClient httpClient; // Declare and initialize the HTTPClient object
 
     String url = otaUrlForChannel(OTA_MANIFEST_NAME);
@@ -438,7 +451,8 @@ static const size_t kOtaSigBufCap = 128;
 // image) into sigBuf. Returns true and sets sigLenOut on success.
 static bool otaDownloadSignature(const String& sigUrl, uint8_t* sigBuf, size_t sigBufCap, size_t& sigLenOut) {
     WiFiClientSecure client;
-    client.setInsecure(); // see getAvailableVersion()'s comment - TLS isn't the integrity mechanism here, the signature is.
+    client.setInsecure();
+    client.setHandshakeTimeout(kTlsHandshakeTimeoutS); // see getAvailableVersion()'s comment - TLS isn't the integrity mechanism here, the signature is.
     HTTPClient http;
     http.setConnectTimeout(4000);
     http.setTimeout(8000);
@@ -634,7 +648,8 @@ static t_httpUpdate_return otaDownloadVerifyAndFlash(const String& binUrl, const
     }
 
     WiFiClientSecure client;
-    client.setInsecure(); // see getAvailableVersion()'s comment
+    client.setInsecure();
+    client.setHandshakeTimeout(kTlsHandshakeTimeoutS); // see getAvailableVersion()'s comment
     HTTPClient http;
     http.setConnectTimeout(4000);
     http.setTimeout(15000); // per-chunk read timeout while streaming the image
@@ -867,6 +882,7 @@ void OTA::checkOTASync()
     // signature check below.
     WiFiClientSecure manifestClient;
     manifestClient.setInsecure();
+    manifestClient.setHandshakeTimeout(kTlsHandshakeTimeoutS);
     HTTPClient httpClient;
 
     // Start
@@ -1001,12 +1017,15 @@ void OTA::checkOTABootSafe()
     // getAvailableVersion()'s destruction-order comment (Nexus 4ad13f5e QA fail).
     WiFiClientSecure manifestClient;
     manifestClient.setInsecure();
+    manifestClient.setHandshakeTimeout(kTlsHandshakeTimeoutS);
     HTTPClient httpClient;
     String manifestUrl = otaUrlForChannel(OTA_MANIFEST_NAME);
     httpClient.setConnectTimeout(4000);
     httpClient.setTimeout(4000);
     httpClient.begin(manifestClient, manifestUrl);
+    esp_task_wdt_reset(); // full 20 s for DNS + connect + (bounded) handshake + read
     int httpCode = httpClient.GET();
+    esp_task_wdt_reset();
 
     if (httpCode != 200) {
         // DNS hiccup, timeout, 4xx/5xx, or (as of this writing) simply no
