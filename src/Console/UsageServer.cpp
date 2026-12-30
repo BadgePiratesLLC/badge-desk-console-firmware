@@ -6,6 +6,7 @@
 #include "Console/WiFiChangeManager.h"
 #include "Console/WiFiProvisioning.h"
 #include "Console/DeviceName.h"
+#include "Console/DesktopStore.h"
 #include "Console/Mdns.h"
 #include "Console/NetWatchdog.h"
 #include "Console/HomeAssistantClient.h"
@@ -572,6 +573,7 @@ void handleDeviceGet() {
     resp["name"] = DeviceName::get();
     resp["firmwareVersion"] = BADGE_VERSION;
     resp["ip"] = getWiFiIPAddress();
+    DesktopStore::addToDeviceJson(resp); // Nexus 799184b1
     String out;
     serializeJson(resp, out);
     server.send(200, "application/json", out);
@@ -654,6 +656,8 @@ void begin(uint16_t port) {
     server.on("/pair", HTTP_POST, handlePairPost);
     server.on("/wifi", HTTP_POST, handleWifiPost);
     server.on("/wifi-status", HTTP_GET, handleWifiStatusGet);
+    DesktopStore::begin();
+    DesktopStore::registerRoutes(server);
     server.on("/device", HTTP_GET, handleDeviceGet);
     server.on("/device", HTTP_POST, handleDevicePost);
     server.on("/factory-reset", HTTP_POST, handleFactoryResetPost);
