@@ -1,5 +1,6 @@
 #include "Console/UsageServer.h"
 #include "Console/CardStore.h"
+#include "Console/NumberFormat.h"
 #include "Console/AuthToken.h"
 #include "Console/ActionClient.h"
 #include "Console/ConnectionStatus.h"
@@ -35,12 +36,20 @@ void copyJsonStr(char* dst, size_t dstLen, JsonVariantConst v, const char* fallb
 
 // Formats a numeric JSON value into a card's fixed-width value buffer.
 // Cards may also carry a value that's already a string (host pre-formats
-// it) — either is accepted, we just stringify whatever arrived.
+// it, e.g. "12,345,678") — either is accepted, we just stringify whatever
+// arrived.
+//
+// Nexus 7570e7e5: whole numbers are printed EXACTLY (64-bit, commas from
+// 1,000 up). This used "%g" on a float, which keeps 6 digits: 12345678
+// became "1.23457e+07", and a float can't even hold 9,999,999,999 exactly.
+// Fractions (a sensor's 67.45) still go through "%g".
 void copyJsonValue(char* dst, size_t dstLen, JsonVariantConst v) {
     if (v.is<const char*>()) {
         copyJsonStr(dst, dstLen, v);
-    } else if (v.is<float>() || v.is<int>()) {
-        snprintf(dst, dstLen, "%g", v.as<float>());
+    } else if (v.is<long long>()) {
+        NumberFormat::formatNumberValue((double)v.as<long long>(), dst, dstLen);
+    } else if (v.is<double>()) {
+        NumberFormat::formatNumberValue(v.as<double>(), dst, dstLen);
     } else {
         dst[0] = '\0';
     }

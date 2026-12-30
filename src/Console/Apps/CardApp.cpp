@@ -14,6 +14,7 @@
 #include "Console/WiFiProvisioning.h"
 #include "Console/Mdns.h"
 #include "Console/CardStore.h"
+#include "Console/NumberFormat.h"
 #include "QA/Menu.h" // LCD_GROUND / LCD_CELL / LCD_INK / LCD_ACCENT / LCD_OK / LCD_WARN / LCD_ERR / LCD_MUTED palette
 #include <string.h>
 #include <stdint.h>
@@ -297,49 +298,85 @@ const lv_font_t* fitTitleText(char* buf, size_t bufLen, lv_coord_t availWidth) {
 
 // Whole-string numeric check (not strtod's usual "parsed a prefix" rule) —
 // abbreviation must never fire on "24-17" or "Sun 12:00" just because they
-// start with a digit.
+// start with a digit. Nexus 7570e7e5: also accepts correctly grouped commas
+// ("12,345,678") — the host now sends token counts that way, and 2.6.1's
+// strtod-based version rejected them, so a too-wide count was ellipsized
+// ("12,345,6...") instead of shortened.
 bool parseWholeNumber(const char* s, double* out) {
-    if (!s || !*s) return false;
-    char* end = nullptr;
-    double v = strtod(s, &end);
-    if (end == s || *end != '\0') return false;
-    *out = v;
-    return true;
+    return NumberFormat::parseWholeNumber(s, out);
 }
 
-// "7000274" -> "7.0M", "3818" -> "3.8k" — one decimal place, the two
-// magnitudes a desk-console feed value actually reaches (ticket examples).
+// "7000274" -> "7.0M", "3818" -> "3.8k", "9999999999" -> "10.0B" — one
+// decimal place. Thresholds are the ROUNDED boundaries so 999,999 reads
+// "1.0M", not "1000.0k".
 void abbreviateNumber(char* buf, size_t len, double v) {
     double av = v < 0 ? -v : v;
     const char* sign = v < 0 ? "-" : "";
-    if (av >= 1000000.0) snprintf(buf, len, "%s%.1fM", sign, av / 1000000.0);
+    if (av >= 999950000.0) snprintf(buf, len, "%s%.1fB", sign, av / 1000000000.0);
+    else if (av >= 999950.0) snprintf(buf, len, "%s%.1fM", sign, av / 1000000.0);
     else if (av >= 1000.0) snprintf(buf, len, "%s%.1fk", sign, av / 1000.0);
     else snprintf(buf, len, "%s%.0f", sign, av);
 }
+
+// How the unit label beside a tile's value is drawn.
+enum class UnitMode { Normal, Small, Hidden };
 
 // Value cascade: try the one value font size that still fits the 3x3
 // tile's height budget (Nexus 474052c6 — the 3x2 grid's old 28/22/14
 // cascade had vertical room for the two bigger sizes; a 3x3 tile's
 // icon+value+title stack doesn't, regardless of whether a given value's
-// WIDTH would have fit at 28 or 22), then (only for a value that's purely
-// a number) abbreviate to k/M and retry, then ellipsize whatever's left.
-// `unitWidth` is the pixel width already spoken for by this tile's unit
-// label sharing the same row (0 when there's no unit) — the value's own
-// budget is the tile's content width minus that.
-const lv_font_t* fitValueText(char* buf, size_t bufLen, lv_coord_t unitWidth) {
+// WIDTH would have fit at 28 or 22).
+//
+// Nexus 7570e7e5 (Kevin: "so I can see what the real count is"): for a value
+// that is purely a number, the FULL number with commas wins. Make room
+// first: shrink the unit ("tok") to 10 px, then drop it from the tile (the
+// Detail page and the title still carry it). Only if the full number still
+// does not fit is it shortened to 12.3M / 9.9B (one tap shows the full
+// number on the Detail page). A number is never ellipsized. A value that is
+// not a number ("24-17", "Sun 12:00", "L 10-13") keeps the old behaviour:
+// full unit, ellipsis only as the very last resort.
+//
+// `unit`/`unitIsPrefixed` describe the label sharing the row. A "$" prefix is
+// always drawn at 14 px and counted in the budget. Returns the font and
+// writes how to draw the unit into *unitMode.
+const lv_font_t* fitValueText(char* buf, size_t bufLen, const char* unit, bool unitIsPrefixed,
+                              UnitMode* unitMode) {
     const lv_font_t* const smallest = &lv_font_montserrat_14;
-    lv_coord_t availWidth = tileContentWidth() - unitWidth;
-    if (availWidth < 1) availWidth = 1;
+    const lv_coord_t contentW = tileContentWidth();
+    const bool hasSuffix = unit[0] && !unitIsPrefixed;
+    const lv_coord_t unitW14 = unit[0] ? measureTextWidth(unit, smallest) + 1 : 0;
+    const lv_coord_t unitW10 = hasSuffix ? measureTextWidth(unit, &lv_font_montserrat_10) + 1 : 0;
+    *unitMode = UnitMode::Normal;
 
+    lv_coord_t availWidth = contentW - unitW14;
+    if (availWidth < 1) availWidth = 1;
     if (measureTextWidth(buf, smallest) <= availWidth) return smallest;
 
     double num;
     if (parseWholeNumber(buf, &num)) {
+        // 1. Full number, unit made smaller, then gone.
+        if (hasSuffix && measureTextWidth(buf, smallest) <= contentW - unitW10) {
+            *unitMode = UnitMode::Small;
+            return smallest;
+        }
+        if (hasSuffix && measureTextWidth(buf, smallest) <= contentW) {
+            *unitMode = UnitMode::Hidden;
+            return smallest;
+        }
+        // 2. Short form (12.3M), same unit ladder.
         char abbr[24];
         abbreviateNumber(abbr, sizeof(abbr), num);
         strncpy(buf, abbr, bufLen - 1);
         buf[bufLen - 1] = '\0';
         if (measureTextWidth(buf, smallest) <= availWidth) return smallest;
+        if (hasSuffix && measureTextWidth(buf, smallest) <= contentW - unitW10) {
+            *unitMode = UnitMode::Small;
+            return smallest;
+        }
+        if (hasSuffix) {
+            *unitMode = UnitMode::Hidden;
+            return smallest; // a 12.3M-style short form always fits the bare tile width
+        }
     }
 
     ellipsizeToFit(buf, bufLen, smallest, availWidth);
@@ -351,6 +388,19 @@ const lv_font_t* fitValueText(char* buf, size_t bufLen, lv_coord_t unitWidth) {
 // "0.01$", Nexus 365ba2c6 / Jared's six-tile photo).
 bool unitIsPrefix(const char* unit) {
     return unit[0] == '$' && unit[1] == '\0';
+}
+
+// Detail page value font (Nexus 7570e7e5): the largest size whose rendered
+// width fits the body (PANEL_W minus 8 px of padding each side).
+const lv_font_t* fitDetailFont(const char* text) {
+    const lv_coord_t avail = PANEL_W - 16;
+    const lv_font_t* const ladder[] = {
+        &lv_font_montserrat_48, &lv_font_montserrat_28, &lv_font_montserrat_22, &lv_font_montserrat_14,
+    };
+    for (const lv_font_t* f : ladder) {
+        if (measureTextWidth(text, f) <= avail) return f;
+    }
+    return &lv_font_montserrat_14;
 }
 
 // Mockup captions/titles are all-caps as a style choice, not a wire
@@ -732,10 +782,6 @@ void CardApp::buildTile(lv_obj_t* gridArea, int slot, int cardIndex, const CardS
         // order up front so the auto-fit cascade below measures the real
         // on-screen string, unit included.
         bool prefixUnit = card.unit[0] && unitIsPrefix(card.unit);
-        lv_coord_t unitWidth = card.unit[0]
-            ? measureTextWidth(card.unit, &lv_font_montserrat_14) + 1
-            : 0;
-
         lv_obj_t* prefixLabel = nullptr;
         if (prefixUnit) {
             prefixLabel = lv_label_create(valueRow);
@@ -749,14 +795,16 @@ void CardApp::buildTile(lv_obj_t* gridArea, int slot, int cardIndex, const CardS
         char valueBuf[CardStore::Card::VALUE_LEN];
         strncpy(valueBuf, card.value, sizeof(valueBuf) - 1);
         valueBuf[sizeof(valueBuf) - 1] = '\0';
-        const lv_font_t* valueFont = fitValueText(valueBuf, sizeof(valueBuf), unitWidth);
+        UnitMode unitMode = UnitMode::Normal;
+        const lv_font_t* valueFont = fitValueText(valueBuf, sizeof(valueBuf), card.unit, prefixUnit, &unitMode);
         lv_obj_set_style_text_font(valueLabel, valueFont, 0);
         lv_label_set_text(valueLabel, valueBuf);
 
-        if (card.unit[0] && !prefixUnit) {
+        if (card.unit[0] && !prefixUnit && unitMode != UnitMode::Hidden) {
             lv_obj_t* unitLabel = lv_label_create(valueRow);
             lv_obj_set_style_text_color(unitLabel, LCD_INK, 0);
-            lv_obj_set_style_text_font(unitLabel, &lv_font_montserrat_14, 0);
+            lv_obj_set_style_text_font(unitLabel,
+                unitMode == UnitMode::Small ? &lv_font_montserrat_10 : &lv_font_montserrat_14, 0);
             lv_label_set_text(unitLabel, card.unit);
         }
 
@@ -1304,7 +1352,6 @@ void CardApp::buildDetail(const CardStore::Card& card) {
     lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE);
 
     detailValue = lv_label_create(body);
-    lv_obj_set_style_text_font(detailValue, &lv_font_montserrat_48, 0);
     lv_obj_set_style_text_color(detailValue, LCD_INK, 0);
     char buf[24];
     if (card.unit[0] && unitIsPrefix(card.unit)) {
@@ -1312,6 +1359,11 @@ void CardApp::buildDetail(const CardStore::Card& card) {
     } else {
         snprintf(buf, sizeof(buf), "%s%s", card.value, card.unit[0] ? card.unit : "");
     }
+    // Nexus 7570e7e5: always the FULL text. 48 px as before when it fits,
+    // otherwise the largest of 28 / 22 / 14 that fits the body's 304 px
+    // (320 minus the 8 px pad each side), so "9,999,999,999 tok" is never
+    // cut off at either edge.
+    lv_obj_set_style_text_font(detailValue, fitDetailFont(buf), 0);
     lv_label_set_text(detailValue, buf);
 
     detailSubtitle = lv_label_create(body);
