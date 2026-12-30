@@ -1,6 +1,10 @@
 // pins.h
 #pragma once
 
+// A board profile may override a pin below by defining it first (CC13 does for
+// the rotary knob: its SW10 is on IO40/IO48/IO20, not the 45/48/20 here).
+#include "board_config.h"
+
 // Define LED pins
 #define LED_PIN_1 13
 #define LED_PIN_2 14
@@ -21,15 +25,21 @@
 #define BUZZER_PIN 19
 
 // Define Rotary Encoder pins
+#ifndef ENCODER_PIN_A
 #define ENCODER_PIN_A 45
+#endif
+#ifndef ENCODER_PIN_B
 #define ENCODER_PIN_B 48
+#endif
 //
 // ⚠ ENCODER_BUTTON_PIN (20) is DOUBLE-BOOKED with LoRa v2's onboard SX1262
 // BUSY line (see runbooks/design/lora-v2-design-proposal.md, Option C pin
 // map). Safe today only because HAS_ROTARY_ENCODER 0 — not stuffed on this
 // prototype. If a future board stuffs the rotary encoder, GPIO20 collides
 // with LoRa BUSY and one of the two has to move. Do not enable both.
+#ifndef ENCODER_BUTTON_PIN
 #define ENCODER_BUTTON_PIN 20
+#endif
 
 // Define Boot Button pin
 #define BOOT_BUTTON_PIN 0

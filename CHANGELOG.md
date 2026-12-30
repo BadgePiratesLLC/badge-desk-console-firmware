@@ -25,6 +25,23 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 
 ## [Unreleased]
 
+### Fixed (Nexus 81b2e91a — CC13 board profile corrected against the board file)
+- **CC13 `HAS_TOUCH` is now 1.** The CC13 KiCad board (`Project-CC13.kicad_pcb`,
+  CactusCon13 repo) wires J3 (the display-module header) pins 10-13 to IO9
+  (SCL), IO3 (RST), IO8 (SDA), IO7 (INT): the exact pins the FT6336U code
+  uses. The touch chip is on the plug-in display module, so the main-board BOM
+  has no touch line item, which is how the profile came to say 0. Touch worked
+  anyway because nothing reads `HAS_TOUCH`: `console_main.cpp` probes I2C 0x38
+  at boot. The flag now says what is true.
+- **CC13 knob pins are A=IO40, B=IO48, push=IO20** (SW10 on the board). `pins.h`
+  had A=45 (also a strapping pin). The CC13 values live in
+  `board_profile_cc13.h`; `pins.h` only supplies defaults when a profile does
+  not define them, so CC14/CC15 are unchanged.
+- **CC13 knob is off by default (`HAS_ROTARY_ENCODER 0`).** It is not fitted on
+  today's boards, and an unfitted encoder's inputs float. Build with
+  `-D CC13_KNOB_FITTED` for a board that has it soldered.
+- `test/board_profile_test.cpp` checks all of this at compile time, and CI runs it.
+
 ### Added (Nexus 10f4e073 — single-source-of-truth investigation)
 - **Anti-rollback marker, ported from QACode_27 (`bdd810e2`).** Every
   `main`-line release here lacked the embedded `BPOTA-VERS-MARK` build

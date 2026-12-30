@@ -29,6 +29,15 @@ jobs:
             test/sleep_schedule_core_test.cpp src/Console/SleepScheduleCore.cpp
           /tmp/sleep_schedule_core_test
 
+      # Board profile truth checks (Nexus 81b2e91a): CC13 touch + knob pins.
+      - name: Board profile checks
+        run: |
+          for d in "" -DBOARD_PROFILE_CC14 -DBOARD_PROFILE_CC15 -DCC13_KNOB_FITTED; do
+            g++ -std=c++17 -Wall -Wextra -Werror $d -I lib/BadgeHAL/include \
+              -o /tmp/board_profile_test test/board_profile_test.cpp
+            /tmp/board_profile_test
+          done
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
