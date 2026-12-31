@@ -38,6 +38,13 @@ jobs:
             test/room_remote_core_test.cpp src/Console/RoomRemoteCore.cpp
           /tmp/room_remote_core_test
 
+      # Network watchdog timer arithmetic (Nexus 2a727fc5).
+      - name: Net watchdog core unit tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I include \
+            -o /tmp/net_watchdog_core_test test/net_watchdog_core_test.cpp
+          /tmp/net_watchdog_core_test
+
       # Board profile truth checks (Nexus 81b2e91a): CC13 touch + knob pins.
       - name: Board profile checks
         run: |
