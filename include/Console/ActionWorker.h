@@ -50,6 +50,11 @@ void begin();
 // drop the tap.
 bool submit(const char* cardId);
 
+// UI-task only. Same contract as submit(), for a TV Room remote button
+// (Nexus 3844dcbc). `action` is a RoomRemoteLink::Action. The result comes back
+// through poll() with cardId "rr:<action>".
+bool submitRemote(uint8_t action);
+
 // UI-task only. Never blocks: pops at most one finished result per call.
 // Call in a drain loop from CardApp::onTick() every tick.
 bool poll(Result& out);

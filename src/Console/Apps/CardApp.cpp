@@ -15,6 +15,8 @@
 #include "Console/DesktopView.h"
 #include "Console/WiFiProvisioning.h"
 #include "Console/Mdns.h"
+#include "Console/AppManager.h"
+#include "Console/RoomRemoteLink.h"
 #include "Console/CardStore.h"
 #include "QA/Menu.h" // LCD_GROUND / LCD_CELL / LCD_INK / LCD_ACCENT / LCD_OK / LCD_WARN / LCD_ERR / LCD_MUTED palette
 #include <string.h>
@@ -1947,6 +1949,7 @@ void CardApp::buildSettings() {
     // (buildSleepSettings()) — same "one shared implementation, two
     // entry points" shape buildUpdateRow() already uses for Settings vs.
     // the header connection-detail popup.
+    buildHomeScreenRow(tabDisplay); // Nexus 3844dcbc: first row, Kare's "Home screen"
     buildSettingsButtonRow(tabDisplay, "Brightness", settingsSleepClickedHandler);
     buildSettingsButtonRow(tabDisplay, "Sleep timeout", settingsSleepClickedHandler);
     // Nexus 799184b1: which desktop is running, and go back to the previous
@@ -1996,7 +1999,11 @@ void CardApp::buildSettings() {
 
 void CardApp::settingsBackClickedHandler(lv_event_t* e) {
     CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
-    if (self) self->showGrid();
+    if (!self) return;
+    // Nexus 3844dcbc: Back goes to the chosen home screen (the TV Room remote
+    // when that is the home screen, the tile grid otherwise).
+    if (AppManager::homeScreen() == RoomRemoteCore::HomeScreen::TvRoom) AppManager::showHome();
+    else self->showGrid();
 }
 
 void CardApp::settingsRepairClickedHandler(lv_event_t* e) {
@@ -2005,6 +2012,73 @@ void CardApp::settingsRepairClickedHandler(lv_event_t* e) {
     self->noteActivity();
     self->pairingReturnsToSettings = true;
     self->showPairing();
+}
+
+// ---------------------------------------------------------------------
+// Home screen (Nexus 3844dcbc). One row in Settings > Display that shows
+// which screen the console starts on, and a Change button that opens a
+// two-choice page. Classic tiles is today's layout, untouched: choosing it
+// only flips one stored value, so the way back is always one tap away and
+// needs no Home Assistant, no computer.
+// ---------------------------------------------------------------------
+void CardApp::buildHomeScreenRow(lv_obj_t* parent) {
+    lv_obj_t* row = lv_obj_create(parent);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, 46);
+    lv_obj_set_style_pad_all(row, 6, 0);
+    lv_obj_set_style_bg_color(row, LCD_CELL, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(row, 8, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* small = lv_label_create(row);
+    lv_obj_set_style_text_font(small, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(small, LCD_MUTED, 0);
+    lv_label_set_text(small, "Home screen");
+    lv_obj_align(small, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    lv_obj_t* value = lv_label_create(row);
+    lv_obj_set_style_text_font(value, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(value, LCD_INK, 0);
+    lv_label_set_text(value, RoomRemoteCore::homeScreenLabel(AppManager::homeScreen()));
+    lv_obj_align(value, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    lv_obj_t* btn = lv_btn_create(row);
+    lv_obj_set_size(btn, 88, 32);
+    lv_obj_align(btn, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_event_cb(btn, settingsHomeChangeClickedHandler, LV_EVENT_CLICKED, this);
+    lv_obj_t* btnLabel = lv_label_create(btn);
+    lv_label_set_text(btnLabel, "Change");
+    lv_obj_center(btnLabel);
+}
+
+void CardApp::settingsHomeChangeClickedHandler(lv_event_t* e) {
+    CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
+    if (self) self->showHomePicker();
+}
+
+void CardApp::showHomePicker() {
+    if (!root) return;
+    mode = Mode::HomePicker;
+    lv_obj_clean(root);
+    settingsContainer = nullptr;
+    noteActivity();
+    homePicker.build(root, AppManager::homeScreen(), homePickerChosen, homePickerBack, this);
+}
+
+void CardApp::homePickerChosen(RoomRemoteCore::HomeScreen choice, void* user) {
+    CardApp* self = static_cast<CardApp*>(user);
+    if (!self) return;
+    AppManager::setHomeScreen(choice); // applies at once: the next Back / reboot lands on it
+    self->homePicker.setCurrent(choice);
+}
+
+void CardApp::homePickerBack(void* user) {
+    CardApp* self = static_cast<CardApp*>(user);
+    if (!self) return;
+    self->homePicker.destroy();
+    self->showSettings();
 }
 
 void CardApp::settingsSleepClickedHandler(lv_event_t* e) {
@@ -2500,6 +2574,8 @@ void CardApp::factoryResetConfirmedHandler(lv_event_t* e) {
     DeviceName::clearPersisted();
     HomeAssistantClient::clearPersisted();
     FeedClient::clearPersisted();
+    RoomRemoteLink::clearPersisted();                           // Nexus 3844dcbc
+    AppManager::setHomeScreen(RoomRemoteCore::HomeScreen::Classic);
     AuthToken::factoryReset();
     delay(300);
     ESP.restart();

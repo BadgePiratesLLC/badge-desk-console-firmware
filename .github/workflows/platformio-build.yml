@@ -29,6 +29,15 @@ jobs:
             test/sleep_schedule_core_test.cpp src/Console/SleepScheduleCore.cpp
           /tmp/sleep_schedule_core_test
 
+      # TV Room remote pure logic (Nexus 3844dcbc): status words, Back 10 policy,
+      # night hours, home-screen choice. No toolchain needed.
+      - name: Room remote core unit tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I include \
+            -o /tmp/room_remote_core_test \
+            test/room_remote_core_test.cpp src/Console/RoomRemoteCore.cpp
+          /tmp/room_remote_core_test
+
       # Board profile truth checks (Nexus 81b2e91a): CC13 touch + knob pins.
       - name: Board profile checks
         run: |

@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "Console/CardStore.h"
+#include <ArduinoJson.h>
 
 // Badge-to-Home-Assistant direct link (Nexus 06dd5936 STEP 2 item 1, Jared's
 // 14:59 ruling: "HA direct. This is what Kevin will actually use in the TV
@@ -125,6 +126,32 @@ bool isManagedEntity(const char* entityId);
 // WHO calls it. Call this only from ActionWorker's task (see
 // ActionWorker.cpp), never from the UI task directly.
 bool handleTap(const char* entityId);
+
+// ---- Room Remote hooks (Nexus 3844dcbc) ----------------------------------
+// The TV Room remote (RoomRemoteLink) needs state and attributes from a few
+// entities that are NOT in the Classic watch-list and must NOT become
+// Classic tiles (a media_player, three lights). It rides this module's one
+// WebSocket and one task instead of opening a second HA connection.
+
+// Called on ActionWorker's task with a filtered {"state","attributes":{...}}
+// object whenever a registered entity changes. Keys kept in attributes:
+// friendly_name, app_name, app_id, media_title, media_position,
+// media_position_updated_at, media_duration (everything else is dropped by
+// the parse filter so a huge attribute blob cannot grow the DOM).
+using ExtraStateFn = void (*)(const char* entityId, JsonObjectConst newState);
+
+// Registers up to MAX_EXTRA entities and the callback. Safe from any task
+// (copied under a spinlock); an empty list unregisters.
+constexpr size_t MAX_EXTRA = 8;
+void setExtraWatch(const char* const* entityIds, size_t count, ExtraStateFn fn);
+
+// Blocking REST GET of /api/states/<id> with the same filter. ActionWorker's
+// task only. Returns false when HA is not configured/connected or on error.
+bool restGetState(const char* entityId, JsonDocument& out);
+
+// Blocking REST POST /api/services/<domain>/<service> with a JSON body.
+// ActionWorker's task only. jsonBody must carry its own entity_id.
+bool postService(const char* domain, const char* service, const char* jsonBody);
 
 // Wipes the persisted HA host/token/watch-list from NVS — Nexus 4c522109
 // section C (factory reset). Without this, a reset badge still comes back
