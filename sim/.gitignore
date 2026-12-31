@@ -5,3 +5,5 @@ out/
 remote_sim
 remote_sim_asan
 remote_sim_asan1
+build_set/
+settings_sim

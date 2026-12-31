@@ -127,9 +127,10 @@ void HomeScreenPickerView::paint() {
         if (!c.tile) continue;
         bool inUse = c.which == current_;
         lv_obj_set_style_border_color(c.tile, C(0x2F81F7), 0);
-        lv_obj_set_style_border_width(c.tile, inUse ? 3 : 0, 0);
+        // Border is always 3 px (transparent when not in use) so the card contents do not shift.
+        lv_obj_set_style_border_width(c.tile, 3, 0);
         lv_obj_set_style_border_opa(c.tile, inUse ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_label_set_text(c.sub, inUse ? "In use now" : (c.which == HomeScreen::Classic ? "Your old layout" : "Remote for the TV room"));
+        lv_label_set_text(c.sub, inUse ? "In use now" : (c.which == HomeScreen::Classic ? "Your old layout" : "For the TV room"));
         lv_obj_set_style_text_color(c.sub, C(inUse ? 0x2F81F7 : 0x9AA6B8), 0);
     }
 }

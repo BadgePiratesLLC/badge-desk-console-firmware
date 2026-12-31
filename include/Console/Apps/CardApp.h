@@ -106,6 +106,8 @@ public:
     // Nexus 474052c6: lets sim_main.cpp screenshot the Pairing screen (the
     // "setup" mockup state) without a simulated tap on the center tile.
     void debugEnterPairingForSim() { showPairing(); }
+    // Nexus 3844dcbc: Home screen picker (Settings > Display > Home screen > Change).
+    void debugEnterHomePickerForSim() { showHomePicker(); }
 #endif
 
 private:

@@ -52,4 +52,29 @@ screenshots: $(TARGET)
 	mkdir -p out
 	./$(TARGET) out
 
-.PHONY: screenshots
+# Settings > Display > Home screen and the picker, drawn by the real CardApp.cpp
+# and HomeScreenPickerView.cpp (stubs/Console/* stand in for the network and NVS
+# modules). Its objects live under build_set/ because CARDAPP_SIM_TEST_HOOKS
+# changes CardApp.h.
+SET_TARGET = settings_sim
+SET_CPP_SRCS = settings_sim_main.cpp png_out.cpp sim_cardstore.cpp ../src/Console/Apps/CardApp.cpp \
+               ../src/Console/HomeScreenPickerView.cpp ../src/Console/RoomRemoteCore.cpp \
+               ../src/Console/CardIcons.cpp ../src/Console/TwemojiIcons.cpp ../src/Console/TwemojiIconData.cpp
+set_obj_for = $(BUILD_DIR)_set/$(subst ../,_up/,$(basename $(1))).o
+SET_OBJS = $(foreach f,$(SET_CPP_SRCS),$(call set_obj_for,$(f))) $(foreach f,$(C_SRCS),$(call obj_for,$(f)))
+
+define COMPILE_CPP_SET
+$(call set_obj_for,$(1)): $(1)
+	@mkdir -p $$(dir $$@)
+	$(CXX) $(CXXFLAGS) -DCARDAPP_SIM_TEST_HOOKS -c -o $$@ $$<
+endef
+$(foreach f,$(SET_CPP_SRCS),$(eval $(call COMPILE_CPP_SET,$(f))))
+
+$(SET_TARGET): $(SET_OBJS)
+	$(CXX) $(CXXFLAGS) -o $@ $(SET_OBJS) $(LDFLAGS)
+
+settings_screenshots: $(SET_TARGET)
+	mkdir -p out
+	./$(SET_TARGET) out
+
+.PHONY: screenshots settings_screenshots

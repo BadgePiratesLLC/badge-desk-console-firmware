@@ -453,9 +453,11 @@ void RoomRemoteView::render(const RemoteModel& m) {
         snprintf(t, sizeof(t), "%d F", m.tempF);
         setText(wxTemp_, t);
         setText(wxName_, "KC WEATHER");
-        lv_obj_set_style_text_color(wxTemp_, C(0xFFFFFF), 0);
-        lv_obj_set_style_text_color(wxName_, C(0xFFFFFF), 0);
-        lv_obj_set_style_bg_color(wxTile_, C(m.night ? 0x1E2E2E : 0x0B4752), 0);
+        // Night: warm and dim like the rest (no bright teal or white).
+        lv_obj_set_style_text_color(wxTemp_, C(m.night ? P.text : 0xFFFFFF), 0);
+        lv_obj_set_style_text_color(wxName_, C(m.night ? P.sub : 0xFFFFFF), 0);
+        lv_obj_set_style_bg_color(wxTile_, C(m.night ? 0x1E1812 : 0x0B4752), 0);
+        if (wxIcon_) lv_obj_set_style_opa(wxIcon_, m.night ? LV_OPA_50 : LV_OPA_COVER, 0);
     } else {
         lv_obj_add_flag(wxTile_, LV_OBJ_FLAG_HIDDEN);
     }
