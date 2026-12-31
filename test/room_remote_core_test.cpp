@@ -1,6 +1,6 @@
 // Host-side unit tests for Console/RoomRemoteCore (Nexus 3844dcbc).
-//   g++ -std=c++17 -I include -o /tmp/room_remote_core_test \
-//     test/room_remote_core_test.cpp src/Console/RoomRemoteCore.cpp
+// Build and run (one line):
+//   g++ -std=c++17 -I include -o /tmp/room_remote_core_test test/room_remote_core_test.cpp src/Console/RoomRemoteCore.cpp
 #include "Console/RoomRemoteCore.h"
 #include <cstdio>
 #include <cstring>
