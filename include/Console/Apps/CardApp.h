@@ -2,6 +2,7 @@
 #include "Console/IApp.h"
 #include "Console/CardStore.h"
 #include "Console/ActionWorker.h"
+#include "Console/HomeScreenPickerView.h"
 
 // The one generic renderer for whatever cards the host has pushed to
 // /cards (or the deprecated /usage, folded into a card — see
@@ -74,6 +75,12 @@ public:
     bool fullScreen() const override { return true; }
     const char* name() const override { return "Cards"; }
 
+    // Nexus 3844dcbc: AppManager's home-screen switching. showGridFromHome()
+    // returns to the tile grid; openSettingsFromHome() is the TV Room remote's
+    // gear (Settings, whose Back goes to whichever home screen is chosen).
+    void showGridFromHome() { showGrid(); }
+    void openSettingsFromHome() { showSettings(); }
+
 #ifdef CARDAPP_SIM_TEST_HOOKS
     // Sim-only (sim/Makefile defines CARDAPP_SIM_TEST_HOOKS; the real
     // firmware build never does, so this never ships): lets
@@ -102,7 +109,7 @@ public:
 #endif
 
 private:
-    enum class Mode { Grid, Detail, Pairing, Settings, Sleep };
+    enum class Mode { Grid, Detail, Pairing, Settings, Sleep, HomePicker };
 
     // Nexus 474052c6: 3x3 grid, center cell reserved for the clock +
     // pairing/connection status (buildCenterTile()) — 8 card tiles per page,
@@ -255,6 +262,13 @@ private:
     static void settingsBackClickedHandler(lv_event_t* e);
     static void settingsRepairClickedHandler(lv_event_t* e);
     static void settingsSleepClickedHandler(lv_event_t* e); // opens showSleepSettings()
+    // Nexus 3844dcbc: Settings > Display > Home screen (TV Room remote / Classic tiles).
+    void showHomePicker();
+    void buildHomeScreenRow(lv_obj_t* parent);
+    static void settingsHomeChangeClickedHandler(lv_event_t* e);
+    static void homePickerChosen(RoomRemoteCore::HomeScreen choice, void* user);
+    static void homePickerBack(void* user);
+    HomeScreenPickerView homePicker;
     static void updateRowClickedHandler(lv_event_t* e);
 
     lv_obj_t* root = nullptr; // parent given by AppManager; persists across Grid/Detail/Pairing

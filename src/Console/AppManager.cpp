@@ -2,6 +2,8 @@
 #include "Console/Apps/CardApp.h"
 #include "Console/Apps/AgentStatusApp.h"
 #include "Console/Apps/PetApp.h"
+#include "Console/Apps/RoomRemoteApp.h"
+#include <Preferences.h>
 #include "Hardware/RotaryEncoder_Module.h"
 #include "board_config.h"
 #include "QA/Menu.h" // LCD_* palette - same source CardApp.cpp already uses
@@ -19,10 +21,16 @@ namespace {
 CardApp cardApp;
 AgentStatusApp agentStatusApp;
 PetApp petApp;
+// The TV Room remote is deliberately NOT in APP_LIST: the encoder must never
+// cycle into it. It is entered only through showHome()/the home-screen choice
+// (Nexus 3844dcbc).
+RoomRemoteApp roomRemoteApp;
 IApp* APP_LIST[] = { &cardApp, &agentStatusApp, &petApp };
 constexpr size_t APP_COUNT = sizeof(APP_LIST) / sizeof(APP_LIST[0]);
 
 int activeIndex = 0;
+IApp* remoteActive = nullptr; // non-null while the TV Room remote is on screen
+IApp* active() { return remoteActive ? remoteActive : APP_LIST[activeIndex]; }
 lv_obj_t* header = nullptr;
 lv_obj_t* headerLabel = nullptr;
 lv_obj_t* content = nullptr;
@@ -32,9 +40,10 @@ void switchTo(int index) {
     if (index >= (int)APP_COUNT) index = 0;
 
     if (content) {
-        APP_LIST[activeIndex]->onExit();
+        active()->onExit();
         lv_obj_clean(content);
     }
+    remoteActive = nullptr;
     activeIndex = index;
     // Nexus 4ea60fad: a fullScreen() app gets the whole panel, no reserved
     // app-name bar. LV_OBJ_FLAG_HIDDEN drops `header` out of root's column
@@ -48,6 +57,19 @@ void switchTo(int index) {
     }
     APP_LIST[activeIndex]->onEnter(content);
 }
+
+void enterRemote() {
+    if (content) {
+        active()->onExit();
+        lv_obj_clean(content);
+    }
+    remoteActive = &roomRemoteApp;
+    lv_obj_add_flag(header, LV_OBJ_FLAG_HIDDEN); // full screen
+    roomRemoteApp.onEnter(content);
+}
+
+constexpr const char* kHomeNs = "console";
+constexpr const char* kHomeKey = "home";
 
 } // namespace
 
@@ -89,14 +111,16 @@ void init(lv_obj_t* root) {
     lv_obj_set_style_bg_color(content, LCD_GROUND, 0);
     lv_obj_set_style_bg_opa(content, LV_OPA_COVER, 0);
 
+    // Nexus 3844dcbc: start on the chosen home screen. Classic is the default.
     switchTo(0);
+    if (homeScreen() == RoomRemoteCore::HomeScreen::TvRoom) enterRemote();
 
 #if HAS_ROTARY_ENCODER
     RotaryEncoder_Module_SetEncoderCallback([](long) {
         if (RotaryEncoder_Module_TurnedRight()) {
-            if (!APP_LIST[activeIndex]->onEncoderTurn(1)) switchTo(activeIndex + 1);
+            if (!active()->onEncoderTurn(1)) { if (!remoteActive) switchTo(activeIndex + 1); };
         } else if (RotaryEncoder_Module_TurnedLeft()) {
-            if (!APP_LIST[activeIndex]->onEncoderTurn(-1)) switchTo(activeIndex - 1);
+            if (!active()->onEncoderTurn(-1)) { if (!remoteActive) switchTo(activeIndex - 1); };
         }
     });
 #endif
@@ -109,16 +133,45 @@ void init(lv_obj_t* root) {
 void tick() {
 #if HAS_ROTARY_ENCODER
     if (RotaryEncoder_Module_TurnedRight()) {
-        if (!APP_LIST[activeIndex]->onEncoderTurn(1)) switchTo(activeIndex + 1);
+        if (!active()->onEncoderTurn(1)) { if (!remoteActive) switchTo(activeIndex + 1); };
     } else if (RotaryEncoder_Module_TurnedLeft()) {
-        if (!APP_LIST[activeIndex]->onEncoderTurn(-1)) switchTo(activeIndex - 1);
+        if (!active()->onEncoderTurn(-1)) { if (!remoteActive) switchTo(activeIndex - 1); };
     }
 #endif
-    APP_LIST[activeIndex]->onTick();
+    active()->onTick();
 }
 
 void routeTouch(lv_point_t point) {
-    APP_LIST[activeIndex]->onTouch(point);
+    active()->onTouch(point);
+}
+
+RoomRemoteCore::HomeScreen homeScreen() {
+    Preferences p;
+    p.begin(kHomeNs, true);
+    uint8_t stored = p.getUChar(kHomeKey, 0xFF); // 0xFF = never set
+    p.end();
+    return RoomRemoteCore::homeScreenFromStored(stored, RoomRemoteCore::HomeScreen::Classic);
+}
+
+void setHomeScreen(RoomRemoteCore::HomeScreen h) {
+    Preferences p;
+    p.begin(kHomeNs, false);
+    p.putUChar(kHomeKey, (uint8_t)h);
+    p.end();
+}
+
+void showHome() {
+    if (homeScreen() == RoomRemoteCore::HomeScreen::TvRoom) {
+        if (!remoteActive) enterRemote();
+    } else {
+        if (remoteActive || activeIndex != 0) switchTo(0);
+        else cardApp.showGridFromHome();
+    }
+}
+
+void openSettingsFromRemote() {
+    switchTo(0); // leaves the remote, enters the Classic app (grid), then:
+    cardApp.openSettingsFromHome();
 }
 
 } // namespace AppManager

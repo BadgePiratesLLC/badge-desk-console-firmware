@@ -388,7 +388,12 @@ void RoomRemoteView::render(const RemoteModel& m) {
         nowDash_.on = true;
         nowDash_.color = P.grey;
     } else if (np.showClockView) {
-        lv_obj_set_size(nowTile_, 206, 104);
+        // With no weather configured the clock takes the whole row.
+        int cw = m.haveWeather ? 206 : 312;
+        lv_obj_set_size(nowTile_, cw, 104);
+        lv_obj_set_width(bigClock_, cw);
+        lv_obj_set_width(bigDate_, cw);
+        lv_obj_set_width(bigNothing_, cw);
         lv_obj_clear_flag(bigClock_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(bigDate_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(bigNothing_, LV_OBJ_FLAG_HIDDEN);

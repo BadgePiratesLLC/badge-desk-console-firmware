@@ -1,5 +1,6 @@
 #pragma once
 #include "Console/IApp.h"
+#include "Console/RoomRemoteCore.h"
 
 // Switches between registered apps using the rotary encoder; routes touch
 // events to whichever app is currently on screen. See IApp.h for the
@@ -19,5 +20,19 @@ void tick();
 // main loop calls this from its own touch read callback so IApp authors
 // never touch LVGL indev plumbing directly.
 void routeTouch(lv_point_t point);
+
+// ---- Home screen (Nexus 3844dcbc) ---------------------------------------
+// Which screen the console starts on and returns to: Classic tiles (today's
+// layout, the default and what every console is on until someone changes it)
+// or the TV Room remote. Stored in NVS ("console"/"home"); a blank or
+// unreadable value means Classic. Changing it never touches cards, pairing,
+// Wi-Fi or any other setting.
+RoomRemoteCore::HomeScreen homeScreen();
+void setHomeScreen(RoomRemoteCore::HomeScreen h);   // persists, does not switch screens
+
+// Shows the home screen that is currently chosen (Classic grid or TV Room).
+void showHome();
+// TV Room's gear: leaves the remote and opens Settings.
+void openSettingsFromRemote();
 
 } // namespace AppManager

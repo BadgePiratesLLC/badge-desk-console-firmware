@@ -1,4 +1,6 @@
 #include "Console/UsageServer.h"
+#include "Console/AppManager.h"
+#include "Console/RoomRemoteLink.h"
 #include "Console/CardStore.h"
 #include "Console/AuthToken.h"
 #include "Console/ActionClient.h"
@@ -630,6 +632,8 @@ void handleFactoryResetPost() {
     DeviceName::clearPersisted();
     HomeAssistantClient::clearPersisted();
     FeedClient::clearPersisted();
+    RoomRemoteLink::clearPersisted();                           // Nexus 3844dcbc
+    AppManager::setHomeScreen(RoomRemoteCore::HomeScreen::Classic);
     AuthToken::factoryReset();
 
     delay(300);

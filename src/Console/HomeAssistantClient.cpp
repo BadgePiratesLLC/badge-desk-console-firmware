@@ -81,6 +81,34 @@ constexpr uint32_t CARD_TTL_SECONDS = 60;
 bool snapshotInProgress = false;
 size_t snapshotCursor = 0;
 
+// Room Remote extra watch (Nexus 3844dcbc): see setExtraWatch() in the header.
+portMUX_TYPE extraMux = portMUX_INITIALIZER_UNLOCKED;
+char extraIds[MAX_EXTRA][WatchedEntity::ID_LEN];
+size_t extraCount = 0;
+ExtraStateFn extraFn = nullptr;
+
+bool isExtra(const char* entityId, ExtraStateFn& fnOut) {
+    bool hit = false;
+    portENTER_CRITICAL(&extraMux);
+    for (size_t i = 0; i < extraCount; i++) {
+        if (strcmp(extraIds[i], entityId) == 0) { hit = true; fnOut = extraFn; break; }
+    }
+    portEXIT_CRITICAL(&extraMux);
+    return hit && fnOut;
+}
+
+void buildExtraFilter(JsonVariant f) {
+    f["state"] = true;
+    JsonObject a = f["attributes"].to<JsonObject>();
+    a["friendly_name"] = true;
+    a["app_name"] = true;
+    a["app_id"] = true;
+    a["media_title"] = true;
+    a["media_position"] = true;
+    a["media_position_updated_at"] = true;
+    a["media_duration"] = true;
+}
+
 uint32_t capMs(uint32_t v, uint32_t cap) { return v > cap ? cap : v; }
 
 void copyStr(char* dst, size_t dstLen, const char* src) {
@@ -388,6 +416,20 @@ void handleStateChangedEvent(const char* payload, size_t length) {
 
     JsonObjectConst data = doc["event"]["data"];
     const char* entityId = data["entity_id"] | "";
+
+    // Room Remote entities: re-parse the same in-RAM frame with the wider
+    // attribute filter (never an unfiltered parse) and hand it over.
+    ExtraStateFn extra = nullptr;
+    if (isExtra(entityId, extra)) {
+        JsonDocument wide;
+        buildExtraFilter(wide["event"]["data"]["new_state"]);
+        wide["event"]["data"]["entity_id"] = true;
+        JsonDocument full;
+        if (!deserializeJson(full, payload, length, DeserializationOption::Filter(wide))) {
+            extra(entityId, full["event"]["data"]["new_state"].as<JsonObjectConst>());
+        }
+    }
+
     const WatchedEntity* w = findEntity(entityId);
     if (!w) return; // not something this badge was told to show
 
@@ -820,6 +862,62 @@ bool handleTap(const char* entityId) {
     if (!domainServiceFor(entityId, svcDomain, svc)) return false;
     bool ok = callService(svcDomain, svc, entityId);
     if (ok) fetchEntityState(*w); // reflect the new state right away, don't wait for the state_changed push
+    return ok;
+}
+
+void setExtraWatch(const char* const* entityIds, size_t count, ExtraStateFn fn) {
+    portENTER_CRITICAL(&extraMux);
+    extraCount = 0;
+    extraFn = fn;
+    for (size_t i = 0; i < count && extraCount < MAX_EXTRA; i++) {
+        if (!entityIds[i] || !entityIds[i][0]) continue;
+        copyStr(extraIds[extraCount++], WatchedEntity::ID_LEN, entityIds[i]);
+    }
+    portEXIT_CRITICAL(&extraMux);
+}
+
+bool restGetState(const char* entityId, JsonDocument& out) {
+    if (!configured() || linkState != LinkState::Connected || !entityId || !entityId[0]) return false;
+    ResetLog::ActionScope resetLogScope("ha:rr-get-state");
+    WiFiClient client;
+    HTTPClient http;
+    String url = String("http://") + haHost + ":" + haPort + "/api/states/" + entityId;
+    if (!http.begin(client, url)) return false;
+    http.addHeader("Authorization", "Bearer " + haToken);
+    http.setConnectTimeout(2000);
+    http.setTimeout(2000);
+    int code = http.GET();
+    if (code != 200) {
+        Serial.printf("[ha] GET /api/states/%s -> HTTP %d\n", entityId, code);
+        http.end();
+        return false;
+    }
+    JsonDocument filter;
+    buildExtraFilter(filter.as<JsonVariant>());
+    DeserializationError err = deserializeJson(out, http.getStream(), DeserializationOption::Filter(filter));
+    http.end();
+    if (err) {
+        Serial.printf("[ha] GET /api/states/%s: bad json (%s)\n", entityId, err.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool postService(const char* svcDomain, const char* svc, const char* jsonBody) {
+    if (!configured() || linkState != LinkState::Connected) return false;
+    ResetLog::ActionScope resetLogScope("ha:rr-call-service");
+    WiFiClient client;
+    HTTPClient http;
+    String url = String("http://") + haHost + ":" + haPort + "/api/services/" + svcDomain + "/" + svc;
+    if (!http.begin(client, url)) return false;
+    http.addHeader("Authorization", "Bearer " + haToken);
+    http.addHeader("Content-Type", "application/json");
+    http.setConnectTimeout(2000);
+    http.setTimeout(2000);
+    int code = http.POST(String(jsonBody ? jsonBody : "{}"));
+    http.end();
+    bool ok = code >= 200 && code < 300;
+    Serial.printf("[ha] %s.%s -> HTTP %d (%s)\n", svcDomain, svc, code, ok ? "ok" : "failed");
     return ok;
 }
 
