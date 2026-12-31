@@ -11,6 +11,8 @@
 #include "Console/OtaWorker.h"
 #include "Console/SleepManager.h"
 #include "Console/DeviceName.h"
+#include "Console/DesktopStore.h"
+#include "Console/DesktopView.h"
 #include "Console/WiFiProvisioning.h"
 #include "Console/Mdns.h"
 #include "Console/CardStore.h"
@@ -80,7 +82,27 @@ constexpr size_t kSleepTimeoutOptionCount = sizeof(kSleepTimeoutOptions) / sizeo
 // else `fallback` — COLOR_UNSET is the "host didn't send one" sentinel
 // (CardStore.h), distinct from 0x000000, a legitimate chosen black.
 lv_color_t cardColor(const CardStore::Card& card, lv_color_t fallback) {
+    uint32_t rgb;
+    // Nexus 799184b1: the running desktop's colour wins over the card's own.
+    if (DesktopView::colorFor(DesktopStore::currentView(), card.id, rgb)) return lv_color_hex(rgb);
     return card.color == CardStore::COLOR_UNSET ? fallback : lv_color_hex(card.color);
+}
+
+// Grid rebuilds when cards change OR the running desktop changes.
+uint32_t uiVersion() { return CardStore::version() + DesktopStore::viewVersion() * 65537u; }
+
+// Nexus 799184b1: the cards the running desktop shows, in its order, as
+// CardStore indices. Replaces the old sort-by-order + show-everything.
+size_t visibleIndices(int* out) {
+    const char* ids[CardStore::MAX_CARDS];
+    int16_t ord[CardStore::MAX_CARDS];
+    size_t n = CardStore::count();
+    for (size_t i = 0; i < n; i++) {
+        const CardStore::Card* c = CardStore::at(i);
+        ids[i] = c ? c->id : "";
+        ord[i] = c ? c->order : 0;
+    }
+    return DesktopView::arrange(DesktopStore::currentView(), ids, ord, n, out);
 }
 
 // Nexus 365ba2c6's lesson (buildPlaceholderTile() below): a tile filled
@@ -90,25 +112,6 @@ lv_color_t cardColor(const CardStore::Card& card, lv_color_t fallback) {
 // shared by both so an off bulb and an empty slot read as the same "dim
 // but present" surface rather than inventing a second dim tone.
 constexpr uint32_t DIM_TILE_FILL_HEX = 0x1A1D22;
-
-// Builds an insertion-order -> display-order index, sorted by Card::order.
-// MAX_CARDS is small (12) so an O(n^2) insertion sort is plenty cheap and
-// keeps this dependency-free.
-void sortedIndices(int* out, size_t n) {
-    for (size_t i = 0; i < n; i++) out[i] = (int)i;
-    for (size_t i = 1; i < n; i++) {
-        int key = out[i];
-        const CardStore::Card* keyCard = CardStore::at(key);
-        size_t j = i;
-        while (j > 0) {
-            const CardStore::Card* prev = CardStore::at(out[j - 1]);
-            if (!prev || !keyCard || prev->order <= keyCard->order) break;
-            out[j] = out[j - 1];
-            j--;
-        }
-        out[j] = key;
-    }
-}
 
 void formatAge(char* buf, size_t len, uint32_t minutes, bool expired) {
     if (minutes == 0) {
@@ -470,10 +473,8 @@ void CardApp::buildGrid() {
     lv_obj_set_style_shadow_width(gridContainer, 0, 0);
     lv_obj_clear_flag(gridContainer, LV_OBJ_FLAG_SCROLLABLE);
 
-    size_t n = CardStore::count();
-
     int order[CardStore::MAX_CARDS];
-    sortedIndices(order, n);
+    size_t n = visibleIndices(order);
 
     size_t pageCount = (n + TILES_PER_PAGE - 1) / TILES_PER_PAGE;
     if (currentPage >= (int)pageCount) currentPage = (int)pageCount - 1;
@@ -528,7 +529,7 @@ void CardApp::buildGrid() {
 
     buildDots(gridContainer, pageCount, (size_t)currentPage);
 
-    lastSeenVersion = CardStore::version();
+    lastSeenVersion = uiVersion();
     refreshGridStyles();
 }
 
@@ -809,7 +810,8 @@ void CardApp::buildTile(lv_obj_t* gridArea, int slot, int cardIndex, const CardS
         // Matches buildGrid()'s own pageCount math (Nexus 5d594c75) so this
         // reflects the row height a tile actually gets right now, not the
         // old always-reserve-the-pager-strip assumption.
-        size_t selfCheckPageCount = (CardStore::count() + TILES_PER_PAGE - 1) / TILES_PER_PAGE;
+        int selfCheckOrder[CardStore::MAX_CARDS];
+        size_t selfCheckPageCount = (visibleIndices(selfCheckOrder) + TILES_PER_PAGE - 1) / TILES_PER_PAGE;
         lv_coord_t pagerH = selfCheckPageCount <= 1 ? 0 : PAGER_STRIP_H;
         lv_coord_t innerH = tileOuterHeight(pagerH) - TILE_PAD - TILE_BOTTOM_PAD;
         lv_coord_t slack = innerH - contentH;
@@ -1079,7 +1081,8 @@ void CardApp::refreshGridStyles() {
 }
 
 void CardApp::goToPage(int page) {
-    size_t n = CardStore::count();
+    int pageOrder[CardStore::MAX_CARDS];
+    size_t n = visibleIndices(pageOrder);
     size_t pageCount = n == 0 ? 1 : (n + TILES_PER_PAGE - 1) / TILES_PER_PAGE;
     if (page < 0) page = (int)pageCount - 1;
     if (page >= (int)pageCount) page = 0;
@@ -1406,9 +1409,8 @@ void CardApp::refreshDetailStyles() {
     if (detailValue) lv_obj_set_style_text_color(detailValue, expired ? LCD_MUTED : LCD_INK, 0);
 
     if (detailPos) {
-        size_t n = CardStore::count();
         int order[CardStore::MAX_CARDS];
-        sortedIndices(order, n);
+        size_t n = visibleIndices(order);
         size_t pos = 1;
         for (size_t i = 0; i < n; i++) {
             if (order[i] == detailIndex) { pos = i + 1; break; }
@@ -1420,11 +1422,9 @@ void CardApp::refreshDetailStyles() {
 }
 
 void CardApp::stepDetail(int direction) {
-    size_t n = CardStore::count();
-    if (n == 0) return;
-
     int order[CardStore::MAX_CARDS];
-    sortedIndices(order, n);
+    size_t n = visibleIndices(order);
+    if (n == 0) return;
 
     size_t pos = 0;
     for (size_t i = 0; i < n; i++) {
@@ -1949,6 +1949,15 @@ void CardApp::buildSettings() {
     // the header connection-detail popup.
     buildSettingsButtonRow(tabDisplay, "Brightness", settingsSleepClickedHandler);
     buildSettingsButtonRow(tabDisplay, "Sleep timeout", settingsSleepClickedHandler);
+    // Nexus 799184b1: which desktop is running, and go back to the previous
+    // one with no PC. Lives on Display (Kevin 12-31: it sat directly above
+    // Factory reset on Device, too easy to hit the wrong one).
+    {
+        char dl[48];
+        snprintf(dl, sizeof(dl), "%s (rev %u)", DesktopStore::name(), (unsigned)DesktopStore::revision());
+        buildSettingsCompactRow(tabDisplay, "Desktop", dl);
+    }
+    if (DesktopStore::canGoBack()) buildSettingsButtonRow(tabDisplay, "Go back to previous desktop", desktopGoBackClickedHandler);
 
     // --- Network (CONNECTION + WI-FI merged — Jared's ticket named this
     // category "Network/Pairing"; splitting the two into separate tabs
@@ -2464,6 +2473,24 @@ void CardApp::factoryResetClickedHandler(lv_event_t* e) {
         "Factory reset", LCD_ERR, factoryResetConfirmedHandler);
 }
 
+// Go back to the previous desktop (Nexus 799184b1), same operation as POST /desktop/rollback.
+void CardApp::desktopGoBackClickedHandler(lv_event_t* e) {
+    CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
+    if (!self) return;
+    self->noteActivity();
+    self->showConfirmOverlay(
+        "Go back to the previous desktop? The current one is kept as the one to go back to.",
+        "Go back", LCD_ERR, desktopGoBackConfirmedHandler);
+}
+
+void CardApp::desktopGoBackConfirmedHandler(lv_event_t* e) {
+    CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
+    if (!self) return;
+    self->hideConfirmOverlay();
+    DesktopStore::goBack();
+    self->showSettings(); // rebuild so the row reflects the new state
+}
+
 void CardApp::factoryResetConfirmedHandler(lv_event_t* e) {
     CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
     if (!self) return;
@@ -2493,7 +2520,7 @@ void CardApp::onTick() {
     while (ActionWorker::poll(result)) applyActionResult(result);
 
     if (mode == Mode::Grid) {
-        if (CardStore::version() != lastSeenVersion) {
+        if (uiVersion() != lastSeenVersion) {
             lv_obj_clean(root);
             // Nexus ae06dfe9 (Codex PR #20 P1): lv_obj_clean() above deletes
             // the header connection-detail popup (and its update-row
@@ -2525,8 +2552,8 @@ void CardApp::onTick() {
             }
         }
     } else if (mode == Mode::Detail) {
-        if (CardStore::version() != lastSeenVersion) {
-            lastSeenVersion = CardStore::version();
+        if (uiVersion() != lastSeenVersion) {
+            lastSeenVersion = uiVersion();
             int freshIndex = CardStore::indexOfId(detailCardId);
             if (freshIndex < 0) {
                 // Evicted or removed out from under the open detail view —
@@ -2565,7 +2592,8 @@ bool CardApp::onEncoderTurn(int direction) {
     // than one page); in Detail mode, cycle to the next/previous card
     // without returning to Grid first. Pairing doesn't consume it.
     if (mode == Mode::Grid) {
-        size_t n = CardStore::count();
+        int encOrder[CardStore::MAX_CARDS];
+        size_t n = visibleIndices(encOrder);
         size_t pageCount = n == 0 ? 1 : (n + TILES_PER_PAGE - 1) / TILES_PER_PAGE;
         if (pageCount <= 1) return false;
         goToPage(currentPage + direction);

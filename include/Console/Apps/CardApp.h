@@ -212,6 +212,8 @@ private:
     // (section C) — both confirm-gated via showConfirmOverlay() above.
     static void wifiResetupClickedHandler(lv_event_t* e);
     static void wifiResetupConfirmedHandler(lv_event_t* e);
+    static void desktopGoBackClickedHandler(lv_event_t* e);
+    static void desktopGoBackConfirmedHandler(lv_event_t* e);
     static void factoryResetClickedHandler(lv_event_t* e);
     static void factoryResetConfirmedHandler(lv_event_t* e);
 

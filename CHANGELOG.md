@@ -25,6 +25,16 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 
 ## [Unreleased]
 
+### Added (Nexus 799184b1 — a sent desktop is now actually drawn)
+- The running desktop decides what the grid shows: only its tiles, in its order,
+  with its tile colours (`DesktopView`, host-tested). Brightness and the night
+  schedule it carries are applied on commit / go back and persist. A console
+  that was never sent a desktop shows everything as before.
+- `GET /desktop` reports `appliedRevision` and `shownTiles` (what is drawn);
+  `GET /device` reports `desktopApplied`. The app confirms only on these.
+- Settings: "Go back to previous desktop" moved from Device (right above
+  Factory reset) to Display, next to a "Desktop" row naming the running one.
+
 ### Fixed (Nexus 81b2e91a — CC13 board profile corrected against the board file)
 - **CC13 `HAS_TOUCH` is now 1.** The CC13 KiCad board (`Project-CC13.kicad_pcb`,
   CactusCon13 repo) wires J3 (the display-module header) pins 10-13 to IO9
