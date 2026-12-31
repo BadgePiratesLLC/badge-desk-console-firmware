@@ -82,6 +82,8 @@ public:
     // this just calls the same private showSettings() centerTileClicked
     // Handler() does once paired.
     void debugEnterSettingsForSim() { showSettings(); }
+    // Nexus 7570e7e5: lets the sim screenshot a card's Detail page.
+    void debugShowDetailForSim(int cardIndex) { showDetailFor(cardIndex); }
     // Nexus 02dd5670: Settings is now a tabview (Display/Network/Device/
     // Updates) instead of one scrolling list, so there's no scroll offset
     // left to drive from sim_main.cpp — just the active tab index.
