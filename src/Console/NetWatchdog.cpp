@@ -1,4 +1,5 @@
 #include "Console/NetWatchdog.h"
+#include "Console/NetWatchdogCore.h"
 #include "Hardware/ResetLog.h"
 #include <Arduino.h>
 #include <WiFi.h>
@@ -31,7 +32,7 @@ constexpr uint32_t BACKOFF_MAX_MS = 30000;
 constexpr uint32_t DISCONNECTED_REBOOT_MS = 5UL * 60UL * 1000UL;
 
 bool wifiWasConnected = false;
-uint32_t disconnectedSinceMs = 0;
+volatile uint32_t disconnectedSinceMs = 0; // written from the WiFi event task
 uint32_t backoffMs = BACKOFF_START_MS;
 uint32_t nextReconnectAttemptMs = 0;
 
@@ -39,15 +40,31 @@ uint32_t nextReconnectAttemptMs = 0;
 constexpr uint32_t GATEWAY_CHECK_INTERVAL_MS = 30UL * 1000UL;
 constexpr uint32_t HANG_THRESHOLD_MS = 10UL * 60UL * 1000UL; // 10 minutes of both conditions
 
-uint32_t lastRequestServedMs = 0;
-uint32_t lastGatewayOkMs = 0;
+// Shared between the loop task, the ping task and the HTTP task: volatile
+// 32-bit aligned words (atomic on ESP32). Ages are always taken with
+// NetWatchdogCore::ageMs so a stamp newer than "now" cannot wrap (2a727fc5).
+volatile uint32_t lastRequestServedMs = 0;
+volatile uint32_t lastGatewayOkMs = 0;
 uint32_t nextGatewayCheckMs = 0;
-bool gatewayPingInFlight = false;
+volatile bool gatewayPingInFlight = false;
+volatile uint32_t pingStartedMs = 0;
+// Real ping timeouts since the last reply. A ping that could not be started
+// is NOT counted, so a dead ping task can no longer look like a dead gateway.
+volatile uint32_t pingTimeoutsSinceOk = 0;
+volatile int lastPingStartErr = 0; // 0 = ok, else esp_err_t of the last failed start
+// A ping session that never calls on_ping_end would block all later pings.
+constexpr uint32_t PING_STUCK_MS = 5000;
 
 uint32_t capMs(uint32_t v, uint32_t cap) { return v > cap ? cap : v; }
 
 void onPingSuccess(esp_ping_handle_t hdl, void*) {
     lastGatewayOkMs = millis();
+    pingTimeoutsSinceOk = 0;
+    (void)hdl;
+}
+
+void onPingTimeout(esp_ping_handle_t hdl, void*) {
+    pingTimeoutsSinceOk = pingTimeoutsSinceOk + 1;
     (void)hdl;
 }
 
@@ -61,7 +78,10 @@ void onPingEnd(esp_ping_handle_t hdl, void*) {
 // incident ("ping 0/2"), just run from the badge's own side on a timer so
 // nobody has to be watching when it happens again.
 void kickGatewayPing() {
-    if (gatewayPingInFlight) return;
+    if (gatewayPingInFlight) {
+        if (NetWatchdogCore::ageMs(millis(), pingStartedMs) < PING_STUCK_MS) return;
+        gatewayPingInFlight = false; // stuck session: allow a new one
+    }
     IPAddress gw = WiFi.gatewayIP();
     if (gw == IPAddress(0, 0, 0, 0)) return;
 
@@ -73,14 +93,21 @@ void kickGatewayPing() {
 
     esp_ping_callbacks_t cbs = {};
     cbs.on_ping_success = onPingSuccess;
+    cbs.on_ping_timeout = onPingTimeout;
     cbs.on_ping_end = onPingEnd;
 
     esp_ping_handle_t hdl = nullptr;
-    if (esp_ping_new_session(&config, &cbs, &hdl) != ESP_OK) return;
+    esp_err_t err = esp_ping_new_session(&config, &cbs, &hdl);
+    if (err != ESP_OK) { lastPingStartErr = (int)err; return; }
+    pingStartedMs = millis();
     gatewayPingInFlight = true;
-    if (esp_ping_start(hdl) != ESP_OK) {
+    err = esp_ping_start(hdl);
+    if (err != ESP_OK) {
+        lastPingStartErr = (int)err;
         gatewayPingInFlight = false;
         esp_ping_delete_session(hdl);
+    } else {
+        lastPingStartErr = 0;
     }
 }
 
@@ -107,6 +134,7 @@ void onWifiEvent(WiFiEvent_t event) {
             // immediately trip the layer-3 soft-reboot the moment it's
             // back up.
             lastGatewayOkMs = millis();
+            pingTimeoutsSinceOk = 0;
             lastRequestServedMs = millis();
             break;
         default:
@@ -141,7 +169,7 @@ void loop() {
             nextReconnectAttemptMs = now + backoffMs;
             backoffMs = capMs(backoffMs * 2, BACKOFF_MAX_MS);
         }
-        if (disconnectedSinceMs != 0 && now - disconnectedSinceMs > DISCONNECTED_REBOOT_MS) {
+        if (disconnectedSinceMs != 0 && NetWatchdogCore::ageMs(now, disconnectedSinceMs) > DISCONNECTED_REBOOT_MS) {
             Serial.println("[netwd] Wi-Fi down for 5+ min despite reconnect/backoff, rebooting");
             ResetLog::record("netwd-disconnected-5min");
             ESP.restart();
@@ -154,12 +182,19 @@ void loop() {
         kickGatewayPing();
     }
 
-    bool noRequestServed = (now - lastRequestServedMs) > HANG_THRESHOLD_MS;
-    bool gatewayUnreachable = (now - lastGatewayOkMs) > HANG_THRESHOLD_MS;
-    if (noRequestServed && gatewayUnreachable) {
+    // Read the shared stamps once, after kickGatewayPing, so "now" is never
+    // older than a stamp by more than the age helper already forgives.
+    uint32_t reqMs = lastRequestServedMs;
+    uint32_t okMs = lastGatewayOkMs;
+    uint32_t timeouts = pingTimeoutsSinceOk;
+    now = millis();
+    if (NetWatchdogCore::shouldRestart(now, reqMs, okMs, timeouts, HANG_THRESHOLD_MS)) {
         Serial.println("[netwd] Wi-Fi reports connected but no request served and gateway "
                         "unreachable for 10+ min, soft-rebooting");
-        ResetLog::record("netwd-hang-10min");
+        char cause[72];
+        NetWatchdogCore::formatCause(cause, sizeof cause, now, reqMs, okMs,
+                                     gatewayPingInFlight, lastPingStartErr, timeouts);
+        ResetLog::record(cause);
         ESP.restart();
     }
 }
