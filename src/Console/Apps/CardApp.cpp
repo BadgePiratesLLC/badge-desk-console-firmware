@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include "Console/Apps/CardApp.h"
 #include "Console/CardIcons.h"
 #include "Console/TwemojiIcons.h"
@@ -344,8 +345,8 @@ const lv_font_t* fitValueText(char* buf, size_t bufLen, const char* unit, bool u
     const lv_font_t* const smallest = &lv_font_montserrat_14;
     const lv_coord_t contentW = tileContentWidth();
     const bool hasSuffix = unit[0] && !unitIsPrefixed;
-    const lv_coord_t unitW14 = unit[0] ? measureTextWidth(unit, smallest) + 1 : 0;
-    const lv_coord_t unitW10 = hasSuffix ? measureTextWidth(unit, &lv_font_montserrat_10) + 1 : 0;
+    const lv_coord_t unitW14 = unit[0] ? measureTextWidth(unit, smallest) + 4 : 0;
+    const lv_coord_t unitW10 = hasSuffix ? measureTextWidth(unit, &lv_font_montserrat_10) + 4 : 0;
     *unitMode = UnitMode::Normal;
 
     lv_coord_t availWidth = contentW - unitW14;
@@ -806,6 +807,8 @@ void CardApp::buildTile(lv_obj_t* gridArea, int slot, int cardIndex, const CardS
             lv_obj_set_style_text_font(unitLabel,
                 unitMode == UnitMode::Small ? &lv_font_montserrat_10 : &lv_font_montserrat_14, 0);
             lv_label_set_text(unitLabel, card.unit);
+            // Nexus 7570e7e5: gap between number and unit ("999 tok").
+            if (card.unit[1] && isalpha((unsigned char)card.unit[0])) lv_obj_set_style_pad_left(unitLabel, 3, 0);
         }
 
 #ifdef CARDAPP_SIM_TEST_HOOKS
@@ -1357,7 +1360,9 @@ void CardApp::buildDetail(const CardStore::Card& card) {
     if (card.unit[0] && unitIsPrefix(card.unit)) {
         snprintf(buf, sizeof(buf), "%s%s", card.unit, card.value);
     } else {
-        snprintf(buf, sizeof(buf), "%s%s", card.value, card.unit[0] ? card.unit : "");
+        // Nexus 7570e7e5: a word unit ("tok") gets a space; "F", "%" stay tight.
+        const bool wordUnit = card.unit[0] && card.unit[1] && isalpha((unsigned char)card.unit[0]);
+        snprintf(buf, sizeof(buf), "%s%s%s", card.value, wordUnit ? " " : "", card.unit[0] ? card.unit : "");
     }
     // Nexus 7570e7e5: always the FULL text. 48 px as before when it fits,
     // otherwise the largest of 28 / 22 / 14 that fits the body's 304 px

@@ -95,6 +95,8 @@ round 2 is ported too.
 
 ## [2.6.3] — 2026-12-30 (test build, NOT published)
 
+- Space between a count and its word unit ("12,345,678 tok") on tiles and detail page; "F", "%" and sensor text unchanged (Nexus 7570e7e5).
+
 Version bump only, so a spare CC13 can be told apart from 2.6.1 while the comma
 change (Nexus 7570e7e5, listed under Unreleased above) is checked on hardware.
 No tag, no S3 publish. The version may be renumbered when the change is released.
