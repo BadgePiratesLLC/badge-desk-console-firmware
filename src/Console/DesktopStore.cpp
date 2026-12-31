@@ -1,5 +1,8 @@
 #include "Console/DesktopStore.h"
 #include "Console/DesktopCore.h"
+#include "Console/DesktopView.h"
+#include "Console/CardStore.h"
+#include "Console/SleepManager.h"
 #include "Console/AuthToken.h"
 #include "Console/NetWatchdog.h"
 #include <Arduino.h>
@@ -54,6 +57,26 @@ std::string sha256Hex(const std::string& d) {
 NvsStorage storage;
 DesktopCore::Core core(storage, sha256Hex);
 uint32_t lastStartEpoch = 0;
+DesktopView::View view;           // what the running desktop means on screen
+uint32_t viewRevision = 0;        // revision `view` was built from = "applied"
+uint32_t viewVer = 0;
+
+// Make the running desktop the thing that is drawn: tiles/order/colours are
+// read by CardApp through view(); display settings go to SleepManager (which
+// persists them, so they survive a power cut). Runs at boot and after every
+// commit / go back, so the reported "applied" revision is only ever set once
+// this has really happened.
+void applyCurrent(bool display = true) {
+    DesktopView::View v;
+    if (!DesktopView::parse(core.current().doc, core.current().revision, v)) return;
+    if (v.managed && display) {
+        if (v.brightness > 0) SleepManager::setBrightnessPercent((uint8_t)v.brightness, true);
+        if (v.hasNight) SleepManager::setNightSchedule(v.nightEnabled, v.nightStart, v.nightEnd);
+    }
+    view = v;
+    viewRevision = core.current().revision;
+    viewVer++;
+}
 
 uint32_t nowEpoch() { time_t t = time(nullptr); return t > 1700000000 ? (uint32_t)t : 0; }
 
@@ -96,6 +119,15 @@ std::string defaultDoc() {
     return "{\"cardOverrides\":{},\"display\":{},\"kind\":\"Desk\",\"name\":\"Desk\",\"tiles\":[]}";
 }
 
+// Ids of the tiles drawn right now, in drawn order (what the screen shows).
+void shownIds(JsonArray out) {
+    const char* ids[CardStore::MAX_CARDS]; int16_t ord[CardStore::MAX_CARDS]; int idx[CardStore::MAX_CARDS];
+    size_t n = CardStore::count();
+    for (size_t i = 0; i < n; i++) { const CardStore::Card* c = CardStore::at(i); ids[i] = c ? c->id : ""; ord[i] = c ? c->order : 0; }
+    size_t k = DesktopView::arrange(view, ids, ord, n, idx);
+    for (size_t i = 0; i < k; i++) out.add(ids[idx[i]]);
+}
+
 void sendJson(WebServer& s, int code, JsonDocument& doc) {
     String out; serializeJson(doc, out);
     s.send(code, "application/json", out);
@@ -113,6 +145,8 @@ void handleGet(WebServer& s) {
     d["board"] = BOARD_NAME;
     d["lastStart"] = lastStartEpoch ? (long long)lastStartEpoch * 1000LL : 0;
     d["uptimeSeconds"] = millis() / 1000;
+    d["appliedRevision"] = viewRevision;   // the console is SHOWING this revision
+    shownIds(d["shownTiles"].to<JsonArray>());
     d["mac"] = WiFi.macAddress();
     if (core.canGoBack()) {
         JsonDocument p;
@@ -156,6 +190,7 @@ void handleCommit(WebServer& s) {
     }
     DesktopCore::Result r = core.commit(body["stageId"].as<const char*>(), body["checksum"].as<const char*>(), nowEpoch());
     if (r.status != 200) { sendErr(s, r.status, r.error.c_str()); return; }
+    applyCurrent();
     JsonDocument out; out["ok"] = true; out["revision"] = r.revision;
     sendJson(s, 200, out);
 }
@@ -165,6 +200,7 @@ void handleRollback(WebServer& s) {
     if (!AuthToken::requireValid(s)) return;
     DesktopCore::Result r = core.rollback(nowEpoch());
     if (r.status != 200) { sendErr(s, r.status, r.error.c_str()); return; }
+    applyCurrent();
     JsonDocument out; out["ok"] = true; out["revision"] = r.revision;
     sendJson(s, 200, out);
 }
@@ -173,6 +209,7 @@ void handleRollback(WebServer& s) {
 
 void begin() {
     if (!core.begin(defaultDoc())) Serial.println("[desktop] storage failed; desktops unavailable");
+    applyCurrent(false); // draw the stored desktop from the first frame (display settings are already persisted by SleepManager) after a power cut
     lastStartEpoch = 0; // set from the clock once NTP syncs (see addToDeviceJson)
 }
 
@@ -192,7 +229,16 @@ const char* name() {
 }
 uint32_t revision() { return core.current().revision; }
 bool canGoBack() { return core.canGoBack(); }
-bool goBack() { return core.rollback(nowEpoch()).status == 200; }
+bool goBack() {
+    if (core.rollback(nowEpoch()).status != 200) return false;
+    applyCurrent();
+    return true;
+}
+const DesktopView::View& currentView() { return view; }
+uint32_t viewVersion() { return viewVer; }
+uint32_t appliedRevision() { return viewRevision; }
+
+
 
 void addToDeviceJson(JsonDocument& resp) {
     if (!lastStartEpoch) {
@@ -201,6 +247,7 @@ void addToDeviceJson(JsonDocument& resp) {
     }
     resp["desktop"] = name();
     resp["desktopRevision"] = core.current().revision;
+    resp["desktopApplied"] = viewRevision;
     resp["board"] = BOARD_NAME;
     resp["lastStart"] = lastStartEpoch ? (long long)lastStartEpoch * 1000LL : 0;
     String mac = WiFi.macAddress(); mac.toLowerCase();
