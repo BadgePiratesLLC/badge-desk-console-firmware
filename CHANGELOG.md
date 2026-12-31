@@ -35,6 +35,27 @@ Versioning is [semantic](https://semver.org/), with one hard constraint:
 - Settings: "Go back to previous desktop" moved from Device (right above
   Factory reset) to Display, next to a "Desktop" row naming the running one.
 
+### Fixed (Nexus 7570e7e5 — large counts shown exactly, with commas)
+- **No more `1.23457e+07`.** `UsageServer::copyJsonValue()` turned a JSON number
+  into text with `%g` on a float (6 digits), so 12,345,678 was lost before it was
+  drawn. Whole numbers are now formatted exactly (64-bit) with commas from 1,000
+  up (`include/Console/NumberFormat.h`); fractions like a 67.45 sensor reading
+  still go through `%g`. Text values from the host ("12,345,678", "24-17",
+  "Sun 12:00") pass through untouched.
+- **Detail page always shows the full number**, stepping the font 48 -> 28 -> 22
+  -> 14 so "9,999,999,999 tok" fits the 320 px panel instead of being clipped at
+  both edges.
+- **Small tile shows the full number with commas** when it fits: first the unit
+  ("tok") shrinks to 10 px, then it is dropped from the tile. Only if the full
+  number still does not fit does it shorten to `12.3M` / `9.9B` (tap for the full
+  number). A number is never cut off with "...". `parseWholeNumber()` now
+  understands commas (2.6.1's strtod version rejected them, which is why a
+  comma string from a new host was ellipsized on 2.6.1).
+- Tests: `test/number_format_test.cpp` (includes the old `%g` code as the control
+  that fails). Pictures for old/new firmware x old/new host:
+  `docs/desk-console/7570e7e5/contact_sheet_old_vs_new.png`, rendered by
+  `sim/` (headless LVGL, links the real `CardApp.cpp`).
+
 ### Fixed (Nexus 81b2e91a — CC13 board profile corrected against the board file)
 - **CC13 `HAS_TOUCH` is now 1.** The CC13 KiCad board (`Project-CC13.kicad_pcb`,
   CactusCon13 repo) wires J3 (the display-module header) pins 10-13 to IO9
@@ -79,6 +100,16 @@ ported above); the wake-tap-specific round-2 probe stays deferred as a
 follow-up unless a future ticket asks for it. `/touch-log` works and now
 reports `downToDrawMs`; it just won't report `lastWakeDetectedMs` until
 round 2 is ported too.
+
+---
+
+## [2.6.3] — 2026-12-30 (test build, NOT published)
+
+- Space between a count and its word unit ("12,345,678 tok") on tiles and detail page; "F", "%" and sensor text unchanged (Nexus 7570e7e5).
+
+Version bump only, so a spare CC13 can be told apart from 2.6.1 while the comma
+change (Nexus 7570e7e5, listed under Unreleased above) is checked on hardware.
+No tag, no S3 publish. The version may be renumbered when the change is released.
 
 ---
 
