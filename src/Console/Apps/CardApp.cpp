@@ -11,6 +11,7 @@
 #include "Console/OtaWorker.h"
 #include "Console/SleepManager.h"
 #include "Console/DeviceName.h"
+#include "Console/DesktopStore.h"
 #include "Console/WiFiProvisioning.h"
 #include "Console/Mdns.h"
 #include "Console/CardStore.h"
@@ -1978,6 +1979,9 @@ void CardApp::buildSettings() {
     char cfgBuf[48];
     snprintf(cfgBuf, sizeof(cfgBuf), "http://%s/", ip.c_str());
     buildSettingsCompactRow(tabDevice, "Config page", cfgBuf);
+    // Nexus 799184b1: go back to the previous desktop with no PC. Only shown
+    // when a previous desktop exists.
+    if (DesktopStore::canGoBack()) buildSettingsButtonRow(tabDevice, "Go back to previous desktop", desktopGoBackClickedHandler);
     buildSettingsButtonRow(tabDevice, "Factory reset", factoryResetClickedHandler); // 4c522109 section C
 
     // --- Updates (Jared's ticket names "Updates (OTA)" as its own
@@ -2462,6 +2466,24 @@ void CardApp::factoryResetClickedHandler(lv_event_t* e) {
         "Factory reset? This erases Wi-Fi, the device name, pairing, and "
         "all cards, then restarts into first-run setup. This can't be undone.",
         "Factory reset", LCD_ERR, factoryResetConfirmedHandler);
+}
+
+// Go back to the previous desktop (Nexus 799184b1), same operation as POST /desktop/rollback.
+void CardApp::desktopGoBackClickedHandler(lv_event_t* e) {
+    CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
+    if (!self) return;
+    self->noteActivity();
+    self->showConfirmOverlay(
+        "Go back to the previous desktop? The current one is kept as the one to go back to.",
+        "Go back", LCD_ERR, desktopGoBackConfirmedHandler);
+}
+
+void CardApp::desktopGoBackConfirmedHandler(lv_event_t* e) {
+    CardApp* self = static_cast<CardApp*>(lv_event_get_user_data(e));
+    if (!self) return;
+    self->hideConfirmOverlay();
+    DesktopStore::goBack();
+    self->showSettings(); // rebuild so the row reflects the new state
 }
 
 void CardApp::factoryResetConfirmedHandler(lv_event_t* e) {
