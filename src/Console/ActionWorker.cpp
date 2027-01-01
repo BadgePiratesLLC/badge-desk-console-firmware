@@ -2,6 +2,7 @@
 #include "Console/ActionClient.h"
 #include "Console/HomeAssistantClient.h"
 #include "Console/FeedClient.h"
+#include "Console/RoomRemoteLink.h"
 #include "Console/UsageServer.h"
 #include "Console/AuthToken.h"
 #include <Arduino.h>
@@ -17,6 +18,9 @@ namespace {
 
 struct Request {
     char cardId[CardStore::Card::ID_LEN] = "";
+    // Nexus 3844dcbc: >= 0 means "TV Room remote button", value is a
+    // RoomRemoteLink::Action; cardId is then unused.
+    int16_t remote = -1;
 };
 
 constexpr size_t QUEUE_LEN = 4; // a desk badge is tapped a handful of times a minute, not a hot path
@@ -45,6 +49,16 @@ uint32_t lastResultAtMs = 0;
 // fallback otherwise."
 void runOne(const Request& req) {
     Result res;
+    if (req.remote >= 0) {
+        snprintf(res.cardId, sizeof(res.cardId), "rr:%d", (int)req.remote);
+        snprintf(res.target, sizeof(res.target), "room-remote:%d", (int)req.remote);
+        res.ok = RoomRemoteLink::perform((RoomRemoteLink::Action)req.remote);
+        lastResult = res;
+        haveLastResult = true;
+        lastResultAtMs = millis();
+        xQueueSend(resultQueue, &res, 0);
+        return;
+    }
     strncpy(res.cardId, req.cardId, sizeof(res.cardId) - 1);
 
     bool haManaged = HomeAssistantClient::isManagedEntity(req.cardId);
@@ -90,6 +104,7 @@ void workerTask(void*) {
         if (now - lastHaPumpMs >= HA_PUMP_INTERVAL_MS) {
             HomeAssistantClient::loop();
             FeedClient::loop();
+            RoomRemoteLink::loop();
             lastHaPumpMs = now;
         }
     }
@@ -132,6 +147,13 @@ bool submit(const char* cardId) {
     if (!requestQueue) return false;
     Request req;
     strncpy(req.cardId, cardId, sizeof(req.cardId) - 1);
+    return xQueueSend(requestQueue, &req, 0) == pdTRUE;
+}
+
+bool submitRemote(uint8_t action) {
+    if (!requestQueue) return false;
+    Request req;
+    req.remote = action;
     return xQueueSend(requestQueue, &req, 0) == pdTRUE;
 }
 

@@ -36,6 +36,7 @@
 #include "Console/HomeAssistantClient.h"
 #include "Console/FeedClient.h"
 #include "Console/ActionWorker.h"
+#include "Console/RoomRemoteLink.h"
 #include "Console/TouchLog.h"
 #include "QA/ota.hpp"
 #include "Console/OtaWorker.h"
@@ -375,6 +376,7 @@ void setup() {
     // state machine. A no-op (configured() stays false) until something
     // POSTs /ha-config — there is no on-badge config page yet (item 3).
     HomeAssistantClient::begin();
+    RoomRemoteLink::begin(); // Nexus 3844dcbc: TV Room remote entities (after the HA client, before ActionWorker starts its task)
 
     // Keyless feeds direct from the badge (Nexus 06dd5936 STEP 2 item 2,
     // Jared's 14:59 ruling, build order position 2 — weather/stocks/sports

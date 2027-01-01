@@ -1,0 +1,9 @@
+build/
+build_asan/
+build_asan1/
+out/
+remote_sim
+remote_sim_asan
+remote_sim_asan1
+build_set/
+settings_sim
